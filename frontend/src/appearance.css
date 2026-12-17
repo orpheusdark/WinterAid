@@ -77,6 +77,26 @@
 .campaign-current-card { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:18px; margin-bottom:14px; border:1px solid #c5d9c9; background:#e7f2e8; border-radius:16px; }
 .campaign-current-card h2 { margin:5px 0; }
 .campaign-current-card p { margin:0; color:var(--muted); font-size:.82rem; }
+.campaign-directory .campaign-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:14px;align-items:start; }
+.campaign-grid .campaign-card { display:grid;padding:0;overflow:hidden;background:var(--card);border-color:var(--line); }
+.campaign-grid .campaign-card.current { border-color:#538360; }
+.campaign-cover { display:grid;place-items:center;aspect-ratio:16 / 9;background:#e4efe7;overflow:hidden; }
+.campaign-cover img { display:block;width:100%;height:100%;object-fit:cover; }
+.campaign-cover .campaign-cover-mark { width:44px;height:44px;object-fit:contain; }
+.campaign-card-body { display:grid;justify-items:start;gap:8px;padding:14px;min-width:0; }
+.campaign-card-body h3,.campaign-card-body p { margin:0;overflow-wrap:anywhere; }
+.campaign-description { color:var(--muted);font-size:.88rem; }
+.campaign-dropoff { display:grid;gap:2px;width:100%;padding:9px 11px;border-inline-start:3px solid #729779;background:#eaf3ec;border-radius:6px;font-size:.86rem;overflow-wrap:anywhere; }
+.campaign-dropoff small { color:var(--muted);font-weight:650; }
+.campaign-dropoff p { margin:0;white-space:pre-wrap; }
+.donation-dropoff { margin-block:12px; }
+.campaign-card-action,.campaign-card-action button { width:100%; }
+.campaign-card-action .field-help { margin-block:0 6px; }
+.campaign-center-fields { display:grid;gap:12px;min-width:0;margin:0;padding:12px;border:1px solid var(--line);border-radius:12px; }
+.campaign-center-fields legend { font-weight:700;padding-inline:5px; }
+.campaign-center-fields p { margin:0; }
+.campaign-cover-settings .campaign-cover { max-width:380px;border-radius:12px;margin-block:12px; }
+[data-color=dark] :is(.campaign-cover,.campaign-dropoff) { background:#23382e; }
 .campaign-filter { display:flex; overflow:auto; gap:8px; margin:12px 0 18px; }
 .campaign-filter button { flex:none; border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:50px; padding:8px 12px; font:inherit; font-size:.82rem; }
 .campaign-filter button[aria-pressed=true] { border-color:#74a18a; background:#e4f1e6; color:#21563f; }

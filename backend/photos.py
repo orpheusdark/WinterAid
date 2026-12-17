@@ -15,7 +15,7 @@ class S3Photos:
         self.bucket=bucket;self.campaign=campaign
     def prefix(self,actor,purpose):return f'uploads/{self.campaign}/{purpose}/{actor}/'
     def upload(self,actor,purpose,content_type):
-        guard(purpose in {'donations','avatars'} and content_type in TYPES,message='Choose a JPG, PNG or WebP image')
+        guard(purpose in {'donations','avatars','campaign-covers'} and content_type in TYPES,message='Choose a JPG, PNG or WebP image')
         key=self.prefix(actor,purpose)+uuid.uuid4().hex+'.'+TYPES[content_type]
         post=self.s3.generate_presigned_post(Bucket=self.bucket,Key=key,
             Fields={'Content-Type':content_type,'Cache-Control':'private, max-age=300'},
@@ -23,7 +23,7 @@ class S3Photos:
         return {**post,'key':key,'maxBytes':MAX_BYTES}
     def validate(self,actor,keys,purpose='donations'):
         from botocore.exceptions import ClientError
-        limit=1 if purpose=='avatars' else MAX_PHOTOS
+        limit=1 if purpose in {'avatars','campaign-covers'} else MAX_PHOTOS
         guard(isinstance(keys,list) and len(keys)<=limit and all(isinstance(k,str) for k in keys),message='Too many photos or invalid photo list')
         guard(len(set(keys))==len(keys),message='Each photo must be unique')
         for key in keys:
@@ -38,7 +38,7 @@ class S3Photos:
                 valid=(info['ContentType']=='image/jpeg' and head.startswith(b'\xff\xd8\xff')) or (info['ContentType']=='image/png' and head.startswith(b'\x89PNG\r\n\x1a\n')) or (info['ContentType']=='image/webp' and head[:4]==b'RIFF' and head[8:12]==b'WEBP')
                 guard(valid,message='The file content does not match an accepted image format')
             except ClientError as exc:
-                if exc.response['Error']['Code'] in {'404','NoSuchKey','NotFound'}:raise ApiError(400,'PHOTO_MISSING','Upload the photo before posting the donation') from exc
+                if exc.response['Error']['Code'] in {'404','NoSuchKey','NotFound'}:raise ApiError(400,'PHOTO_MISSING','Upload the photo before saving') from exc
                 raise
         return keys
     def url(self,key):

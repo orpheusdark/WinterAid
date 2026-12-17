@@ -7,7 +7,8 @@ REGISTRY='WINTERAID#CAMPAIGNS'
 PUBLIC_ROLES={'DONOR','VOLUNTEER','SHELTER'}
 
 class Campaigns:
-    def __init__(self,repo,identity=None):self.repo=repo;self.identity=identity
+    def __init__(self,repo,identity=None,photos=None):
+        self.repo=repo;self.identity=identity;self.photos=photos
     def listing(self,actor):
         guard(bool(actor),401,'UNAUTHENTICATED','Sign in')
         root=self.repo.member(self.repo.root,actor)
@@ -17,9 +18,11 @@ class Campaigns:
             meta=self.repo.meta(cid)
             if not meta:continue
             member=self.repo.member(cid,actor)
-            campaigns.append({'id':cid,'name':meta.get('name','WinterAid relief campaign'),'description':meta.get('description',''),
+            center=self.repo.collection_center(cid,meta.get('fixedCenterId'))
+            cover=meta.get('coverKey')
+            campaigns.append({'collectionCenter':center,'coverUrl':self.photos.url(cover) if self.photos and cover else None,'id':cid,'name':meta.get('name','WinterAid relief campaign'),'description':meta.get('description',''),
                 'status':meta.get('status','ACTIVE'),'role':member.get('role') if member else None,'active':bool(member and member.get('active')),'joined':bool(member)})
-        return {'campaigns':campaigns,'canCreate':can_create}
+        return {'campaigns':campaigns,'canCreate':can_create,'coverUploadsEnabled':self.photos is not None,'rootCampaignId':self.repo.root}
     def create(self,actor,key,body):
         guard(isinstance(body,dict));guard(isinstance(key,str) and 8<=len(key)<=100,400,'IDEMPOTENCY_REQUIRED','Idempotency-Key required')
         root=self.repo.member(self.repo.root,actor)
@@ -32,14 +35,25 @@ class Campaigns:
         if existing:
             guard(existing.get('creationHash')==digest,409,'KEY_REUSED','Use a new key for a different campaign')
             return {'id':cid,'message':'Campaign created'}
+        guard(body.get('centerChecked') is True,message='Confirm the public collection address before creating the campaign')
+        center_id='collection-'+cid
+        center={'id':center_id,'name':text_field(body.get('centerName'),'Collection center name',maximum=100),
+                'address':text_field(body.get('centerAddress'),'Public collection address',5,300),
+                'verified':True,'source':'COORDINATOR_ENTERED'}
+        cover=body.get('coverKey')
+        if self.photos:
+            guard(isinstance(cover,str) and cover,message='Upload a campaign cover photo')
+            self.photos.validate(actor,[cover],'campaign-covers')
+        else:guard(not cover,503,'PHOTOS_UNAVAILABLE','Cover uploads are unavailable')
         guard(len(self.repo.ids())<30,422,'PILOT_LIMIT','This pilot supports up to 30 campaigns')
         now=int(time.time()*1000)
         meta={'campaignId':cid,'name':name,'description':description,'status':'ACTIVE','mode':'LIVE','revision':0,'generation':1,
-            'radiusM':5000,'claimTtlSec':1800,'createdAt':now,'createdBy':actor,'creationHash':digest}
+            'radiusM':5000,'claimTtlSec':1800,'createdAt':now,'createdBy':actor,'creationHash':digest,'fixedCenterId':center_id}
+        if cover:meta['coverKey']=cover
         creator={**copy.deepcopy(root),'role':'COORDINATOR','shelterId':None,'emailNotifications':False}
         creator.pop('photoKey',None)
         worker={'sub':'winteraid-recovery-worker','displayName':'WinterAid claim recovery','role':'COORDINATOR','active':True,'shelterId':None}
-        self.repo.create(cid,meta,creator,worker)
+        self.repo.create(cid,meta,creator,worker,center)
         return {'id':cid,'message':'Campaign created'}
     def join(self,actor,cid,key,body):
         guard(isinstance(body,dict));guard(isinstance(key,str) and 8<=len(key)<=100,400,'IDEMPOTENCY_REQUIRED','Idempotency-Key required')
@@ -82,7 +96,19 @@ class DynamoCampaignRepository:
             ids.extend(item['SK']['S'] for item in page['Items'] if item['SK']['S']!=self.root)
             start=page.get('LastEvaluatedKey')
             if not start:return ids
-    def create(self,cid,meta,creator,worker):
+    def collection_center(self,cid,center_id):
+        if center_id:
+            center=self.get('CAMPAIGN#'+cid,'CENTER#'+center_id)
+        else:
+            items=self.ddb.query(TableName=self.table,ConsistentRead=True,Limit=2,
+                KeyConditionExpression='PK=:pk AND begins_with(SK,:prefix)',
+                ExpressionAttributeValues={':pk':{'S':'CAMPAIGN#'+cid},':prefix':{'S':'CENTER#'}})['Items']
+            center={k:self.des.deserialize(v) for k,v in items[0].items()} if len(items)==1 else None
+        return self.public_center(center)
+    @staticmethod
+    def public_center(center):
+        return {k:center[k] for k in ('id','name','address') if k in center} if center and center.get('verified') else None
+    def create(self,cid,meta,creator,worker,center):
         from botocore.exceptions import ClientError
         def put(pk,sk,data):
             item={k:self.ser.serialize(v) for k,v in {**data,'PK':pk,'SK':sk}.items()}
@@ -90,7 +116,8 @@ class DynamoCampaignRepository:
         actions=[{'ConditionCheck':{'TableName':self.table,'Key':{'PK':{'S':'CAMPAIGN#'+self.root},'SK':{'S':'MEMBER#'+creator['sub']}},
             'ConditionExpression':'#active=:yes AND #role=:coordinator','ExpressionAttributeNames':{'#active':'active','#role':'role'},'ExpressionAttributeValues':{':yes':{'BOOL':True},':coordinator':{'S':'COORDINATOR'}}}},
             put(REGISTRY,cid,{'createdAt':meta['createdAt']}),put('CAMPAIGN#'+cid,'META',meta),
-            put('CAMPAIGN#'+cid,'MEMBER#'+creator['sub'],creator),put('CAMPAIGN#'+cid,'MEMBER#'+worker['sub'],worker)]
+            put('CAMPAIGN#'+cid,'MEMBER#'+creator['sub'],creator),put('CAMPAIGN#'+cid,'MEMBER#'+worker['sub'],worker),
+            put('CAMPAIGN#'+cid,'CENTER#'+center['id'],center)]
         try:self.ddb.transact_write_items(TransactItems=actions)
         except ClientError as exc:
             if exc.response['Error']['Code'] in {'TransactionCanceledException','TransactionConflictException'}:
@@ -105,6 +132,11 @@ class MemoryCampaignRepository:
     def store(self,cid):return self.stores[cid]
     def meta(self,cid):return self.stores[cid].snapshot()['META'] if cid in self.stores else None
     def member(self,cid,actor):return self.stores[cid].snapshot().get('MEMBER#'+actor) if cid in self.stores else None
-    def create(self,cid,meta,creator,worker):
+    def collection_center(self,cid,center_id):
+        rows=self.store(cid).snapshot()
+        centers=[item for key,item in rows.items() if key.startswith('CENTER#')]
+        center=rows.get('CENTER#'+str(center_id)) if center_id else centers[0] if len(centers)==1 else None
+        return DynamoCampaignRepository.public_center(center)
+    def create(self,cid,meta,creator,worker,center):
         with self.lock:
-            if cid not in self.stores:self.stores[cid]=MemoryStore({'META':meta,'MEMBER#'+creator['sub']:creator,'MEMBER#'+worker['sub']:worker})
+            if cid not in self.stores:self.stores[cid]=MemoryStore({'META':meta,'MEMBER#'+creator['sub']:creator,'MEMBER#'+worker['sub']:worker,'CENTER#'+center['id']:center})

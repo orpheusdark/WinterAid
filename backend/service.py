@@ -74,8 +74,9 @@ class Service:
         rows=self.store.snapshot();member=self.member(rows,actor)
         guard(isinstance(body,dict))
         purpose=body.get('purpose','donations')
-        guard(purpose in {'donations','avatars'})
+        guard(purpose in {'donations','avatars','campaign-covers'})
         if purpose=='donations':require(member,'DONOR')
+        if purpose=='campaign-covers':require(member,'COORDINATOR')
         guard(self.photos is not None,503,'PHOTOS_UNAVAILABLE','Photo uploads are not configured in this environment')
         return self.photos.upload(actor,purpose,body.get('contentType'))
     def location_proposals(self,actor):
@@ -203,7 +204,10 @@ class Service:
             public.update(availableQuantity=available,isOwn=pledge['donorSub']==actor,photos=self.photos.urls(pledge.get('photoKeys',[])) if self.photos else [])
             listings.append(public)
         profile={**m,'photoUrl':self.photos.url(m['photoKey']) if self.photos and m.get('photoKey') else None,'stats':stats}
-        return {'member':m,'profile':profile,'campaign':rows['META'],'stock':stock,
+        campaign={k:v for k,v in rows['META'].items() if k!='coverKey'}
+        cover=rows['META'].get('coverKey')
+        if cover and self.photos:campaign['coverUrl']=self.photos.url(cover)
+        return {'member':m,'profile':profile,'campaign':campaign,'stock':stock,
             'incomingDeliveryAlerts':incoming_alerts[:20],
             'requirements':[{**r,'need':need(r),'allocatable':unallocated(r),'overcommit':overcommit(r)} for r in reqs],
             'globalRequirements':public_requirements,'categories':categories(rows),'pledges':pledge_views,'tasks':[self.task_view(rows,t,m) for t in tasks],'listings':sorted(listings,key=lambda p:p.get('createdAt') or 0,reverse=True),'rewards':rewards,
@@ -403,13 +407,23 @@ class Service:
             guard(type(minutes) is int and 5<=minutes<=1440,message="Pickup claim window must be 5 minutes to 24 hours")
             meta.update(name=name,radiusM=radius,claimTtlSec=minutes*60)
             return {"META":meta},{"message":"Campaign settings saved"}
+        if action=='campaign_cover':
+            require(m,'COORDINATOR')
+            guard(self.photos is not None,503,'PHOTOS_UNAVAILABLE','Cover uploads are unavailable')
+            cover=b.get('coverKey')
+            self.photos.validate(actor,[cover],'campaign-covers')
+            return {'META':{**rows['META'],'coverKey':cover}},{'message':'Campaign cover updated'}
         if action=="create_location":
             require(m,"COORDINATOR");kind=b.get("kind")
             guard(kind in {"CENTER","SHELTER"});guard(b.get("checked") is True,message="Confirm that this is a real, checked location")
+            if kind=='CENTER' and rows['META'].get('mode')=='LIVE':
+                guard(not values(rows,'CENTER#'),409,'FIXED_COLLECTION_CENTER','This campaign already has a fixed collection center')
             limit=10 if kind=="CENTER" else 30
             guard(len(values(rows,kind+"#"))<limit,422,"PILOT_LIMIT",f"This campaign supports up to {limit} locations of this type")
             location={"id":identity,"name":text_field(b.get("name"),"Location name",maximum=100),"address":text_field(b.get("address"),"Public handover address",5,300),"verified":True,"source":"COORDINATOR_ENTERED"}
-            return {kind+"#"+identity:location},{"id":identity,"message":"Collection center added" if kind=="CENTER" else "Shelter added"}
+            locations={kind+"#"+identity:location}
+            if kind=='CENTER' and rows['META'].get('mode')=='LIVE':locations['META']={**rows['META'],'fixedCenterId':identity}
+            return locations,{"id":identity,"message":"Collection center added" if kind=="CENTER" else "Shelter added"}
         if action=="save_route":
             require(m,"COORDINATOR");center=get(rows,"CENTER#"+str(b.get("centerId")));shelter=get(rows,"SHELTER#"+str(b.get("shelterId")))
             distance=b.get("distanceM")
@@ -481,6 +495,8 @@ class Service:
                 guard(previous['donorSub']==actor,403,'FORBIDDEN','This donation belongs to another donor')
                 guard(previous['status']=='PLEDGED',409,'ALREADY_RECEIVED','Only donations awaiting collection-center intake can be edited')
             require(m,"DONOR"); center=get(rows,"CENTER#"+str(b.get("centerId")));sku=b.get("sku");q=qty(b.get("qty"))
+            fixed_center=rows['META'].get('fixedCenterId')
+            guard(not fixed_center or center['id']==fixed_center,message='Use this campaign’s fixed collection center')
             guard(center["verified"] and allowed_sku(rows,sku))
             title=b.get('title',str(sku).replace('_',' ').title());description=b.get('description','')
             title=text_field(title,'Donation title',1,100)

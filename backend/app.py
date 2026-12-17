@@ -58,7 +58,8 @@ def handler(event,context):
             guard(bool(actor),401,'UNAUTHENTICATED','Sign in')
             root=os.environ['CAMPAIGN_ID'];repo=DynamoCampaignRepository(os.environ['TABLE_NAME'],root)
             identity=CognitoIdentity(headers.get('authorization','').removeprefix('Bearer ').removeprefix('bearer '))
-            directory=Campaigns(repo,identity)
+            directory_photos=S3Photos(os.environ['PHOTO_BUCKET'],root) if path=='/v1/campaigns' and os.environ.get('PHOTO_BUCKET') else None
+            directory=Campaigns(repo,identity,directory_photos)
             if path=='/v1/campaigns':
                 if method=='GET':result=directory.listing(actor)
                 elif method=='POST':result=directory.create(actor,headers.get('idempotency-key'),body)
