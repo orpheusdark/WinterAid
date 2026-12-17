@@ -28,6 +28,7 @@ def ok(role,path,body=None,key=None):
     assert status==200 and data.get('ok'),(status,data.get('error'))
     return data['data']
 coord=ok('coordinator','/account')['sub'];volunteer=ok('volunteer-one','/account')['sub'];other=ok('volunteer-two','/account')['sub']
+assert ok('coordinator','/overview')['campaign']['mode']=='DEMO_FIXTURE','Do not inject test messages into a live campaign'
 key=str(uuid.uuid4());body={'recipientSub':coord,'text':'Fictional cloud messaging test: phone delivery coordination is connected.'}
 first=ok('volunteer-one','/commands/message',body,key)
 second=ok('volunteer-one','/commands/message',body,key)

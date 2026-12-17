@@ -43,11 +43,12 @@ class DynamoStore:
         raise Conflict()
     def commit(self, revision, updates):
         from botocore.exceptions import ClientError
-        if len(updates)+1>85 or "META" in updates: raise ValueError("Transaction limit exceeded")
-        meta=self._meta()
+        if len(updates)+1>85: raise ValueError("Transaction limit exceeded")
+        meta=copy.deepcopy(updates.get("META") or self._meta())
         meta["revision"]=int(revision)+1
         transaction=[{"Put":{"TableName":self.table,"Item":self._encode("META",meta),"ConditionExpression":"#r = :expected","ExpressionAttributeNames":{"#r":"revision"},"ExpressionAttributeValues":{":expected":{"N":str(revision)}}}}]
         for k,v in updates.items():
+            if k=="META":continue
             put={"TableName":self.table,"Item":self._encode(k,v)}
             if k.startswith(("OP#","EVENT#","PLAN#")): put["ConditionExpression"]="attribute_not_exists(PK)"
             transaction.append({"Put":put})

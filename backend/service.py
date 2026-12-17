@@ -21,6 +21,10 @@ def qty(value,minimum=1):
     guard(type(value) is int and minimum<=value<=10000,message="Quantity must be a whole number within range")
     return value
 
+def text_field(value,name,minimum=1,maximum=160):
+    guard(isinstance(value,str) and minimum<=len(value.strip())<=maximum,message=f"{name} must be {minimum} to {maximum} characters")
+    return value.strip()
+
 def need(r): return max(0,int(r["target"]-r["received"]-r["externalReceived"]))
 def unallocated(r): return max(0,need(r)-int(r["committed"]))
 def overcommit(r): return max(0,int(r["committed"])-need(r))
@@ -56,12 +60,13 @@ class Service:
         if role=="DONOR": pledges=[p for p in pledges if p["donorSub"]==actor]; reqs=[]; tasks=[]; stock=[]
         elif role=="SHELTER": reqs=[r for r in reqs if r["shelterId"]==m["shelterId"]]; tasks=[t for t in tasks if t["shelterId"]==m["shelterId"]]; pledges=[]; stock=[]
         elif role=="VOLUNTEER": tasks=[t for t in tasks if t["status"]=="OPEN" or t.get("volunteerSub")==actor]; pledges=[]; stock=[]; reqs=[]
-        return {"member":m,"campaign":rows["META"],"stock":stock,"requirements":[{**r,"need":need(r),"allocatable":unallocated(r),"overcommit":overcommit(r)} for r in reqs],"pledges":pledges,"tasks":tasks,"centers":values(rows,"CENTER#"),"shelters":values(rows,"SHELTER#"),"events":sorted(values(rows,"EVENT#"),key=lambda e:e["timestamp"],reverse=True)[:12] if role=="COORDINATOR" else [],"pendingMembers":[{k:p.get(k) for k in ("sub","displayName","role","email")} for p in values(rows,"MEMBER#") if not p.get("active")] if role=="COORDINATOR" else [],"unreadMessages":sum(1 for msg in values(rows,"MESSAGE#") if msg["recipientSub"]==actor and not msg.get("readAt")),"emailEnabled":self.email_enabled(m)}
+        return {"member":m,"campaign":rows["META"],"stock":stock,"requirements":[{**r,"need":need(r),"allocatable":unallocated(r),"overcommit":overcommit(r)} for r in reqs],"pledges":pledges,"tasks":tasks,"centers":values(rows,"CENTER#"),"shelters":values(rows,"SHELTER#"),"routes":values(rows,"ROUTE#") if role=="COORDINATOR" else [],"events":sorted((e for e in values(rows,"EVENT#") if int(e.get("revision",0))>=int(rows["META"].get("liveSinceRevision",0))),key=lambda e:e["timestamp"],reverse=True)[:12] if role=="COORDINATOR" else [],"shelterMembers":[{k:p.get(k) for k in ("sub","displayName","shelterId","active")} for p in values(rows,"MEMBER#") if p["role"]=="SHELTER"] if role=="COORDINATOR" else [],"pendingMembers":[{k:p.get(k) for k in ("sub","displayName","role","email")} for p in values(rows,"MEMBER#") if not p.get("active")] if role=="COORDINATOR" else [],"unreadMessages":sum(1 for msg in values(rows,"MESSAGE#") if msg["recipientSub"]==actor and not msg.get("readAt")),"emailEnabled":self.email_enabled(m)}
     def preview_data(self,rows):
         stocks=[{**s,"available":int(s["available"])} for s in values(rows,"STOCK#") if s["available"]>0]
         reqs=[{**r,"need":unallocated(r)} for r in values(rows,"REQ#") if unallocated(r)>0 and overcommit(r)==0]
         distances={(r["centerId"],r["shelterId"]):int(r["distanceM"]) for r in values(rows,"ROUTE#") if r["distanceM"]<=rows["META"]["radiusM"]}
-        result={"revision":int(rows["META"]["revision"]),"routeSource":"DEMO_FIXTURE","baseline":greedy(stocks,reqs,distances),"optimized":optimize(stocks,reqs,distances)}
+        sources=sorted({r.get("source","COORDINATOR_ENTERED") for r in values(rows,"ROUTE#")})
+        result={"revision":int(rows["META"]["revision"]),"routeSource":" + ".join(sources) if sources else "NO_ROUTES","baseline":greedy(stocks,reqs,distances),"optimized":optimize(stocks,reqs,distances)}
         result["digest"]=hashlib.sha256(canonical(result).encode()).hexdigest()
         return result
     def preview(self,actor):
@@ -92,12 +97,13 @@ class Service:
             rows=self.store.snapshot(); m=self.member(rows,actor)
             existing=rows.get(opkey)
             if existing:
+                guard(int(existing.get("generation",0))==int(rows["META"].get("generation",0)),409,"PREVIOUS_CAMPAIGN_OPERATION","This request belongs to archived data. Refresh and start a new action.")
                 guard(existing["hash"]==request_hash,409,"KEY_REUSED","Use a new key for a different action")
                 return existing["result"]
             updates,result=self._apply(rows,m,actor,action,body)
             event={"action":action,"actor":m["displayName"],"timestamp":int(time.time()*1000),"summary":result.get("message",action),"revision":int(rows["META"]["revision"])+1}
             updates["EVENT#"+str(event["timestamp"])+"#"+uuid.uuid4().hex]=event
-            updates[opkey]={"hash":request_hash,"result":result,"expiresAt":int(time.time())+7*86400}
+            updates[opkey]={"hash":request_hash,"result":result,"generation":int(rows["META"].get("generation",0)),"expiresAt":int(time.time())+7*86400}
             guard(len(updates)<=84,422,"PLAN_TOO_LARGE","Use a smaller allocation batch")
             try: self.store.commit(rows["META"]["revision"],updates);return result
             except Conflict:
@@ -105,6 +111,35 @@ class Service:
         raise ApiError(409,"CONFLICT","The campaign changed; refresh and retry")
     def _apply(self,rows,m,actor,action,b):
         changes={}; identity=uuid.uuid4().hex[:12]
+        if action=="campaign_settings":
+            require(m,"COORDINATOR");meta=copy.deepcopy(rows["META"])
+            name=text_field(b.get("name"),"Campaign name",maximum=80)
+            radius=b.get("radiusM");minutes=b.get("claimMinutes")
+            guard(type(radius) is int and 100<=radius<=500000,message="Service radius must be 0.1 to 500 km")
+            guard(type(minutes) is int and 5<=minutes<=1440,message="Pickup claim window must be 5 minutes to 24 hours")
+            meta.update(name=name,radiusM=radius,claimTtlSec=minutes*60)
+            return {"META":meta},{"message":"Campaign settings saved"}
+        if action=="create_location":
+            require(m,"COORDINATOR");kind=b.get("kind")
+            guard(kind in {"CENTER","SHELTER"});guard(b.get("checked") is True,message="Confirm that this is a real, checked location")
+            limit=10 if kind=="CENTER" else 30
+            guard(len(values(rows,kind+"#"))<limit,422,"PILOT_LIMIT",f"This campaign supports up to {limit} locations of this type")
+            location={"id":identity,"name":text_field(b.get("name"),"Location name",maximum=100),"address":text_field(b.get("address"),"Public handover address",5,300),"verified":True,"source":"COORDINATOR_ENTERED"}
+            return {kind+"#"+identity:location},{"id":identity,"message":"Collection center added" if kind=="CENTER" else "Shelter added"}
+        if action=="save_route":
+            require(m,"COORDINATOR");center=get(rows,"CENTER#"+str(b.get("centerId")));shelter=get(rows,"SHELTER#"+str(b.get("shelterId")))
+            distance=b.get("distanceM")
+            guard(center.get("verified") and shelter.get("verified") and b.get("checked") is True,message="Check both locations and the road distance")
+            guard(type(distance) is int and 1<=distance<=2000000,message="Enter a positive checked road distance, up to 2,000 km")
+            route={"centerId":center["id"],"shelterId":shelter["id"],"distanceM":distance,"source":"COORDINATOR_ENTERED"}
+            return {f"ROUTE#{center['id']}#{shelter['id']}":route},{"message":"Road distance saved"}
+        if action=="assign_shelter":
+            require(m,"COORDINATOR");member=get(rows,"MEMBER#"+str(b.get("sub")));shelter=get(rows,"SHELTER#"+str(b.get("shelterId")))
+            guard(member["role"]=="SHELTER" and member.get("active") and shelter.get("verified"),409,"INVALID_STATE","Approve the shelter membership first and select a verified shelter")
+            if member.get("shelterId")!=shelter["id"]:
+                guard(not any(t["shelterId"]==member.get("shelterId") and t["status"] in {"CLAIMED","PICKED_UP","ARRIVED"} for t in values(rows,"TASK#")),409,"ACTIVE_HANDOVER","Finish current handovers before changing the shelter assignment")
+            member["shelterId"]=shelter["id"]
+            return {"MEMBER#"+member["sub"]:member},{"message":"Shelter account linked to its verified location"}
         if action=="message":
             recipient=get(rows,"MEMBER#"+str(b.get("recipientSub")))
             guard(recipient.get("active") and recipient["sub"]!=actor and recipient["sub"]!="winteraid-recovery-worker",400,message="Choose an active recipient")
@@ -162,7 +197,8 @@ class Service:
             s["received"]+=a;s["available"]+=a; inventory_ok(s); p.update(accepted=a,rejected=r,unreceived=p["pledged"]-a-r,status="RECEIVED")
             changes.update({sk:s,"PLEDGE#"+p["id"]:p});return changes,{"message":f"Verified {a} items at collection center"}
         if action=="requirement":
-            require(m,"SHELTER");shelter=get(rows,"SHELTER#"+m["shelterId"]);sku=b.get("sku");priority=b.get("priority")
+            require(m,"SHELTER");guard(m.get("shelterId") and "SHELTER#"+m["shelterId"] in rows,409,"SHELTER_SETUP_REQUIRED","Ask a coordinator to link your account to a verified shelter")
+            shelter=get(rows,"SHELTER#"+m["shelterId"]);sku=b.get("sku");priority=b.get("priority")
             guard(shelter["verified"] and sku in SKUS and priority in PRIORITIES)
             r={"id":identity,"shelterId":shelter["id"],"sku":sku,"priority":priority,"target":qty(b.get("qty")),"externalReceived":0,"received":0,"committed":0}
             return {"REQ#"+identity:r},{"id":identity,"message":"Requirement created"}
