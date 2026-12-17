@@ -39,6 +39,17 @@ Globals:
         SES_PRODUCTION_ACCESS: !Ref SesProductionAccess
         WEB_ORIGIN: !Ref AllowedOrigin
 Resources:
+  BrowserMapKey:
+    Type: AWS::Location::APIKey
+    Properties:
+      KeyName: !Sub ${AWS::StackName}-browser-maps
+      Description: WinterAid read-only maps, restricted to the deployed web origin
+      NoExpiry: true
+      ForceUpdate: true
+      Restrictions:
+        AllowActions: ['geo-maps:*']
+        AllowResources: [!Sub 'arn:${AWS::Partition}:geo-maps:${AWS::Region}::provider/default']
+        AllowReferers: [!Sub '${AllowedOrigin}/*']
   DonationPhotos:
     Type: AWS::S3::Bucket
     Properties:
@@ -222,6 +233,7 @@ Resources:
       Environment:
         Variables:
           PHOTO_BUCKET: !Ref DonationPhotos
+          MAP_KEY_NAME: !Ref BrowserMapKey
       Policies:
         - Statement:
             - Effect: Allow
@@ -230,6 +242,15 @@ Resources:
             - Effect: Allow
               Action: [s3:GetObject,s3:PutObject]
               Resource: !Sub ${DonationPhotos.Arn}/uploads/*
+            - Effect: Allow
+              Action: geo:DescribeKey
+              Resource: !GetAtt BrowserMapKey.KeyArn
+            - Effect: Allow
+              Action: geo-places:Geocode
+              Resource: !Sub arn:${AWS::Partition}:geo-places:${AWS::Region}::provider/default
+            - Effect: Allow
+              Action: geo-routes:CalculateRoutes
+              Resource: !Sub arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default
       Events:
         CampaignDirectory:
           Type: HttpApi

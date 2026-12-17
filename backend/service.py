@@ -69,7 +69,7 @@ def release_donations(rows,changes,task,quantity):
     return [part for part in contributions if part['quantity']>0]
 
 class Service:
-    def __init__(self,store,photos=None,identity=None):self.store=store;self.photos=photos;self.identity=identity
+    def __init__(self,store,photos=None,identity=None,maps=None):self.store=store;self.photos=photos;self.identity=identity;self.maps=maps
     def upload(self,actor,body):
         rows=self.store.snapshot();member=self.member(rows,actor)
         guard(isinstance(body,dict))
@@ -78,6 +78,37 @@ class Service:
         if purpose=='donations':require(member,'DONOR')
         guard(self.photos is not None,503,'PHOTOS_UNAVAILABLE','Photo uploads are not configured in this environment')
         return self.photos.upload(actor,purpose,body.get('contentType'))
+    def location_proposals(self,actor):
+        rows=self.store.snapshot();member=get(rows,'MEMBER#'+actor)
+        guard(member['role']=='SHELTER' and member.get('emailVerified') or member['role']=='COORDINATOR' and member.get('active'),403,'FORBIDDEN','Shelter members and coordinators can review location setup')
+        proposals=[p for p in values(rows,'LOCATION_PROPOSAL#') if member['role']=='COORDINATOR' or p['memberSub']==actor]
+        current=rows.get('SHELTER#'+str(member.get('shelterId') or member.get('preferredShelterId')))
+        return {'proposals':sorted(proposals,key=lambda p:p['createdAt'],reverse=True),'current':current,'canReview':member['role']=='COORDINATOR'}
+    def map_config(self,actor):
+        rows=self.store.snapshot();member=get(rows,'MEMBER#'+actor)
+        guard(member.get('active') or member['role']=='SHELTER' and member.get('emailVerified'),403,'FORBIDDEN','Verify your account before setting up a map pin')
+        guard(self.maps is not None,503,'MAPS_UNAVAILABLE','AWS maps are not configured in this environment')
+        return self.maps.config()
+    def geocode_shelter_proposal(self,actor,body):
+        rows=self.store.snapshot();member=get(rows,'MEMBER#'+actor)
+        guard(member['role']=='SHELTER' and member.get('emailVerified'),403,'FORBIDDEN','A verified shelter signup is required')
+        guard(isinstance(body,dict));address=text_field(body.get('address'),'Public handover address',5,200)
+        guard(self.maps is not None,503,'MAPS_UNAVAILABLE','AWS maps are not configured in this environment')
+        return self.maps.geocode({'name':'Proposed shelter location','address':address})
+    def geocode_location(self,actor,body):
+        rows=self.store.snapshot();require(self.member(rows,actor),'COORDINATOR');guard(isinstance(body,dict))
+        kind=body.get('kind');guard(kind in {'CENTER','SHELTER'})
+        location=get(rows,kind+'#'+str(body.get('id')));guard(location.get('verified'))
+        guard(self.maps is not None,503,'MAPS_UNAVAILABLE','AWS maps are not configured in this environment')
+        return self.maps.geocode(location)
+    def map_route(self,actor,center_id,shelter_id,mode):
+        rows=self.store.snapshot();member=self.member(rows,actor)
+        center=get(rows,'CENTER#'+center_id);shelter=get(rows,'SHELTER#'+shelter_id)
+        guard(center.get('verified') and shelter.get('verified'),message='Both handover locations must be checked')
+        allowed=member['role']=='COORDINATOR' or 'ROUTE#'+center_id+'#'+shelter_id in rows or any(t['centerId']==center_id and t['shelterId']==shelter_id for t in values(rows,'TASK#'))
+        guard(allowed,403,'FORBIDDEN','Ask the coordinator to check this campaign route first')
+        guard(self.maps is not None,503,'MAPS_UNAVAILABLE','AWS maps are not configured in this environment')
+        return self.maps.route(center,shelter,mode)
     def email_enabled(self,member):
         sender=os.environ.get("NOTIFICATION_SENDER")
         return bool(sender) and (os.environ.get("SES_PRODUCTION_ACCESS")=="true" or member.get("email")==sender)
@@ -159,11 +190,11 @@ class Service:
             'centers':values(rows,'CENTER#'),'shelters':values(rows,'SHELTER#'),'routes':values(rows,'ROUTE#') if role=='COORDINATOR' else [],
             'events':sorted((e for e in values(rows,'EVENT#') if int(e.get('revision',0))>=int(rows['META'].get('liveSinceRevision',0))),key=lambda e:e['timestamp'],reverse=True)[:12] if role=='COORDINATOR' else [],
             'shelterMembers':[{k:p.get(k) for k in ('sub','displayName','shelterId','active','identityVerified','contactVerified')} for p in values(rows,'MEMBER#') if p['role']=='SHELTER'] if role=='COORDINATOR' else [],
-            'pendingMembers':[{k:p.get(k) for k in ('sub','displayName','role','email','emailVerified')} for p in values(rows,'MEMBER#') if not p.get('active')] if role=='COORDINATOR' else [],
+            'pendingMembers':[{k:p.get(k) for k in ('sub','displayName','role','email','emailVerified','preferredShelterId')} for p in values(rows,'MEMBER#') if not p.get('active')] if role=='COORDINATOR' else [],
             'supportRequests':[p for p in values(rows,'SUPPORT#') if role=='COORDINATOR' or p['memberSub']==actor],
             'notices':sorted((n for n in values(rows,'NOTICE#') if n['recipientSub']==actor),key=lambda n:n['createdAt'],reverse=True)[:30],
             'unreadMessages':sum(1 for msg in values(rows,'MESSAGE#') if msg['recipientSub']==actor and not msg.get('readAt') and rows.get('MEMBER#'+msg['senderSub'],{}).get('active') and (role=='COORDINATOR' or rows.get('MEMBER#'+msg['senderSub'],{}).get('role')=='COORDINATOR'))+sum(1 for room in team_rooms(rows,actor) for msg in values(rows,'CHAT#') if msg['roomKey']==room['key'] and msg['senderSub']!=actor and msg['sequence']>rows.get('READ#'+actor+'#'+room['key'],{}).get('revision',0)),
-            'emailEnabled':self.email_enabled(m),'photosEnabled':self.photos is not None,'smsEnabled':False}
+            'emailEnabled':self.email_enabled(m),'photosEnabled':self.photos is not None,'mapsEnabled':self.maps is not None,'smsEnabled':False}
     def preview_data(self,rows):
         stocks=[{**s,"available":int(s["available"])} for s in values(rows,"STOCK#") if s["available"]>0]
         reqs=[{**r,"need":unallocated(r)} for r in values(rows,"REQ#") if unallocated(r)>0 and overcommit(r)==0]
@@ -197,7 +228,7 @@ class Service:
         opkey=f"OP#{actor}#{key}"
         request_hash=hashlib.sha256(canonical([action,body]).encode()).hexdigest()
         for _ in range(4):
-            rows=self.store.snapshot(); m=self.member(rows,actor)
+            rows=self.store.snapshot(); m=get(rows,'MEMBER#'+actor) if action=='propose_shelter_location' else self.member(rows,actor)
             existing=rows.get(opkey)
             if existing:
                 guard(int(existing.get("generation",0))==int(rows["META"].get("generation",0)),409,"PREVIOUS_CAMPAIGN_OPERATION","This request belongs to archived data. Refresh and start a new action.")
@@ -215,8 +246,52 @@ class Service:
     def _apply(self,rows,m,actor,action,b):
         changes={}; identity=uuid.uuid4().hex[:12]
         if action=='reopen_claim':action='expire'
+        if action=='propose_shelter_location':
+            from maps import coordinate_e6
+            guard(m['role']=='SHELTER' and m.get('emailVerified'),403,'FORBIDDEN','Only verified shelter accounts can propose their location')
+            guard(b.get('checked') is True,message='Confirm that the pin and public handover address describe your actual shelter')
+            guard(not any(p['memberSub']==actor and p['status']=='PENDING' for p in values(rows,'LOCATION_PROPOSAL#')),409,'PROPOSAL_PENDING','Your location proposal is already waiting for coordinator review')
+            proposal={'id':identity,'memberSub':actor,'memberName':m['displayName'],'shelterId':m.get('shelterId') or m.get('preferredShelterId'),'name':text_field(b.get('name'),'Shelter name',1,100),'address':text_field(b.get('address'),'Public handover address',5,200),'latitudeE6':coordinate_e6(b.get('latitude'),True),'longitudeE6':coordinate_e6(b.get('longitude')),'status':'PENDING','createdAt':int(time.time()*1000)}
+            return {'LOCATION_PROPOSAL#'+identity:proposal},{'id':identity,'message':'Shelter location submitted for coordinator review; it is not a verified handover point yet'}
+        if action=='review_shelter_location':
+            require(m,'COORDINATOR');proposal=get(rows,'LOCATION_PROPOSAL#'+str(b.get('id')))
+            guard(proposal['status']=='PENDING',409,'ALREADY_REVIEWED','This proposal has already been reviewed')
+            approved=b.get('approved');guard(type(approved) is bool)
+            if approved:
+                guard(b.get('checked') is True,message='Check the actual public handover address and map pin before approving')
+                representative=get(rows,'MEMBER#'+proposal['memberSub']);guard(representative['role']=='SHELTER')
+                guard(proposal.get('shelterId')==(representative.get('shelterId') or representative.get('preferredShelterId')),409,'STALE_LOCATION_PROPOSAL','The shelter assignment changed; return this proposal and request a new one')
+                sid=representative.get('shelterId') or representative.get('preferredShelterId') or identity
+                guard('SHELTER#'+sid in rows or len(values(rows,'SHELTER#'))<30,422,'PILOT_LIMIT','This campaign supports up to 30 shelters')
+                location=copy.deepcopy(rows.get('SHELTER#'+sid,{'id':sid}))
+                if location.get('address')!=proposal['address']:
+                    guard(not any(t['shelterId']==sid and t['status'] in {'PICKED_UP','ARRIVED'} for t in values(rows,'TASK#')),409,'ACTIVE_HANDOVER','Finish in-transit handovers before changing the shelter address')
+                location.update({k:proposal[k] for k in ('name','address','latitudeE6','longitudeE6')})
+                location.update(verified=True,coordinatesVerified=True,coordinatesCheckedBy=actor,coordinatesCheckedAt=int(time.time()*1000),source='SHELTER_PROPOSED_COORDINATOR_CHECKED')
+                changes['SHELTER#'+sid]=location;proposal['approvedShelterId']=sid
+                representative['preferredShelterId']=sid
+                if representative.get('active') and not representative.get('shelterId'):representative['shelterId']=sid
+                changes['MEMBER#'+representative['sub']]=representative
+            proposal.update(status='APPROVED' if approved else 'REJECTED',reviewedBy=actor,reviewedAt=int(time.time()*1000),reviewNote=text_field(b.get('note',''),'Review note',0,300))
+            changes['LOCATION_PROPOSAL#'+proposal['id']]=proposal
+            return changes,{'message':'Shelter location approved; membership identity/contact approval is still separate' if approved else 'Location proposal returned to the shelter'}
+        if action=='update_location':
+            require(m,'COORDINATOR');kind=b.get('kind');guard(kind in {'CENTER','SHELTER'});guard(b.get('checked') is True,message='Check the actual public handover location before saving')
+            location=get(rows,kind+'#'+str(b.get('id')));address=text_field(b.get('address'),'Public handover address',5,300)
+            if address!=location.get('address'):
+                guard(not any(t['status'] in {'PICKED_UP','ARRIVED'} and t['centerId' if kind=='CENTER' else 'shelterId']==location['id'] for t in values(rows,'TASK#')),409,'ACTIVE_HANDOVER','Finish in-transit handovers before changing this address')
+                for key in ('latitudeE6','longitudeE6','coordinatesVerified','coordinatesCheckedBy','coordinatesCheckedAt'):location.pop(key,None)
+            location.update(name=text_field(b.get('name'),'Location name',1,100),address=address,verified=True)
+            return {kind+'#'+location['id']:location},{'message':'Public handover address updated; recheck its map pin if the address changed'}
+        if action=='save_coordinates':
+            from maps import coordinate_e6
+            require(m,'COORDINATOR');kind=b.get('kind');guard(kind in {'CENTER','SHELTER'})
+            guard(b.get('checked') is True,message='Check that this map pin matches the real public handover address')
+            location=get(rows,kind+'#'+str(b.get('id')));guard(location.get('verified'))
+            location.update(latitudeE6=coordinate_e6(b.get('latitude'),True),longitudeE6=coordinate_e6(b.get('longitude')),coordinatesVerified=True,coordinatesCheckedBy=actor,coordinatesCheckedAt=int(time.time()*1000))
+            return {kind+'#'+location['id']:location},{'message':'Checked handover map pin saved'}
         if action=='leaderboard_preferences':
-            require(m,'DONOR');enabled=b.get('enabled');guard(type(enabled) is bool)
+            require(m,'DONOR','VOLUNTEER');enabled=b.get('enabled');guard(type(enabled) is bool)
             member=copy.deepcopy(m);member['leaderboardOptIn']=enabled
             return {'MEMBER#'+actor:member},{'message':'Your first name and last initial are visible on this campaign leaderboard' if enabled else 'Your leaderboard profile is private'}
         if action in {'chat_message','read_chat'}:

@@ -2,7 +2,7 @@ export type CommandBody=Record<string,string|number|boolean|string[]>;
 export type Command=(name:string,body:CommandBody)=>Promise<boolean|undefined>;
 export type Api=<T>(path:string,method?:string,body?:CommandBody,key?:string)=>Promise<T>;
 export type Category={id:string;name:string;group:string;unit:string;active:boolean};
-export type Place={id:string;name:string;address?:string};
+export type Place={id:string;name:string;address?:string;latitudeE6?:number;longitudeE6?:number;coordinatesVerified?:boolean};
 export type ChatTarget={kind:'DONATION'|'TASK';entityId:string};
 export type HistoryEvent={action:string;status:string;timestamp:number;actorName:string};
 export type Tracking={id:string;status:string;quantity:number;shelterName:string;volunteerName?:string;history?:HistoryEvent[];handoverVerifiedAt?:number};
@@ -12,4 +12,10 @@ export type Need={id:string;sku:string;priority:string;need:number;shelterName:s
 export type Notice={id:string;kind:string;text:string;createdAt:number;quantity:number};
 export type SupportRequest={id:string;memberName:string;name:string;email:string;phone:string;reason:string;status:string};
 export type Task={id:string;centerId:string;shelterId:string;sku:string;quantity:number;status:string;volunteerSub:string|null;volunteerName?:string;claimExpiresAt?:number|null;donations?:{pledgeId:string;quantity:number}[];history?:HistoryEvent[];itemPhotos?:string[];verificationRequired?:boolean;handoverCode?:string;handoverVerifiedAt?:number;handoverFailures?:number};
-export type RewardsData={campaignPoints:number;points:number;badge:string;nextBadge:{points:number;name:string}|null;awards:{id:string;taskId:string;pledgeId:string;title:string;quantity:number;points:number;confirmedAt?:number;shelterName:string}[];completedDonations:number;deliveredUnits:number;optedIn:boolean;rank:number|null;leaderboard:{rank:number;name:string;points:number;donations:number;badge:string;isYou:boolean}[];policy:string};
+export type LeaderboardEntry={rank:number|null;name:string;points:number;donations:number;contributions:number;completedDeliveries:number;deliveredUnits:number;badge:string;isYou:boolean;role:string};
+export type RewardsData={role:string;eligible:boolean;campaignPoints:number;campaignVolunteerPoints:number;points:number;badge:string;nextBadge:{points:number;name:string}|null;awards:{id:string;kind:string;taskId:string;pledgeId?:string;title:string;quantity:number;points:number;confirmedAt?:number;shelterName:string}[];completedDonations:number;completedDeliveries:number;deliveredUnits:number;optedIn:boolean;rank:number|null;leaderboard:LeaderboardEntry[];leaderboards:{DONOR:LeaderboardEntry[];VOLUNTEER:LeaderboardEntry[]};policies:{DONOR:string;VOLUNTEER:string};policy:string};
+
+export type MapConfig={enabled:boolean;region:string;key:string;styleUrl:string;routeDailyLimit:number;geocodeDailyLimit:number;routeCacheSeconds:number};
+export type MapPin=Place&{latitudeE6:number;longitudeE6:number;kind:string;candidate?:boolean};
+export type MapRoute={originId:string;destinationId:string;mode:string;distanceM:number;durationSec:number;geometryE6:number[][];calculatedAt:number;expiresAt:number;source:string;estimated:boolean;cached:boolean};
+export type GeoCandidate={title:string;address:string;latitudeE6:number;longitudeE6:number};

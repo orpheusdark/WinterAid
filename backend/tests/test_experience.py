@@ -45,7 +45,7 @@ class ExperienceTests(unittest.TestCase):
         with self.assertRaises(ApiError):self.cmd('confirm',body,'demo-shelter-x')
         reward=self.service.overview('demo-donor')['rewards']
         self.assertEqual(reward['points'],6);self.assertEqual(len(reward['awards']),1);self.assertEqual(reward['badge'],'First warmth')
-        self.assertEqual(reward['leaderboard'],[]);self.assertEqual(reward['completedDonations'],1)
+        self.assertEqual(reward['leaderboard'][0]['points'],6);self.assertTrue(reward['optedIn']);self.assertEqual(reward['completedDonations'],1)
     def test_handover_code_is_hidden_from_volunteer_coordinator_and_donor(self):
         self.prepare();result=self.arrive()
         self.assertNotIn('handoverCode',result['task'])
@@ -71,16 +71,16 @@ class ExperienceTests(unittest.TestCase):
             self.assertEqual(self.service.overview('demo-shelter-x')['tasks'][0]['handoverCode'],'654321')
             self.cmd('verify_handover',{'id':self.task,'code':'654321'},'demo-volunteer-one')
         self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
-    def test_leaderboard_is_opt_in_shortened_and_does_not_expose_contacts(self):
+    def test_leaderboard_defaults_include_members_and_preserves_hide_option(self):
         self.prepare();self.complete()
-        self.assertEqual(self.service.overview('another-donor')['rewards']['leaderboard'],[])
+        self.assertEqual(self.service.overview('another-donor')['rewards']['leaderboard'][0]['points'],6)
         self.cmd('leaderboard_preferences',{'enabled':True,'points':100000},'demo-donor')
         board=self.service.overview('another-donor')['rewards']['leaderboard']
         self.assertEqual(board[0]['name'],'Actual C.');self.assertEqual(board[0]['points'],6)
         self.assertNotIn('sub',board[0]);self.assertNotIn('email',board[0])
         self.assertEqual(self.service.overview('another-donor')['rewards']['points'],0)
         self.cmd('leaderboard_preferences',{'enabled':False},'demo-donor')
-        self.assertEqual(self.service.overview('another-donor')['rewards']['leaderboard'],[])
+        self.assertFalse(any(row['name']=='Actual C.' for row in self.service.overview('another-donor')['rewards']['leaderboard']))
     def test_existing_completed_history_earns_points_without_migration_or_new_records(self):
         self.prepare();self.complete();before=copy.deepcopy(self.store.snapshot())
         reward=self.service.overview('demo-donor')['rewards'];self.assertEqual(reward['points'],6)
@@ -157,3 +157,22 @@ class ExperienceTests(unittest.TestCase):
         self.assertEqual(self.service.overview('demo-coordinator')['unreadMessages'],0)
         self.assertEqual(self.service.messages('demo-coordinator')['messages'],[])
         self.assertIn('MESSAGE#'+result['id'],self.store.snapshot())
+
+    def test_volunteer_has_separate_receipt_based_points_and_leaderboard(self):
+        self.prepare();self.arrive()
+        self.assertEqual(self.service.overview('demo-volunteer-one')['rewards']['points'],0)
+        self.verify();self.assertEqual(self.service.overview('demo-volunteer-one')['rewards']['points'],0)
+        body={'id':self.task,'confirmedQty':self.quantity}
+        self.cmd('confirm',body,'demo-shelter-x','volunteer-receipt-key');self.cmd('confirm',body,'demo-shelter-x','volunteer-receipt-key')
+        volunteer=self.service.overview('demo-volunteer-one')['rewards'];donor=self.service.overview('demo-donor')['rewards']
+        self.assertEqual(volunteer['points'],16);self.assertEqual(volunteer['completedDeliveries'],1);self.assertEqual(volunteer['deliveredUnits'],6)
+        self.assertEqual(volunteer['role'],'VOLUNTEER');self.assertEqual(volunteer['badge'],'First delivery');self.assertEqual(volunteer['rank'],1)
+        self.assertTrue(volunteer['optedIn']);self.assertEqual(donor['points'],6)
+        self.assertTrue(all(row['role']=='DONOR' for row in donor['leaderboards']['DONOR']))
+        self.assertTrue(all(row['role']=='VOLUNTEER' for row in donor['leaderboards']['VOLUNTEER']))
+        self.assertTrue(any(row['points']==0 and row['rank'] is None for row in donor['leaderboards']['VOLUNTEER']))
+        self.cmd('leaderboard_preferences',{'enabled':False},'demo-volunteer-one')
+        hidden=self.service.overview('demo-volunteer-one')['rewards']
+        self.assertEqual(hidden['points'],16);self.assertFalse(hidden['optedIn']);self.assertIsNone(hidden['rank'])
+        self.assertFalse(any(row['isYou'] for row in hidden['leaderboards']['VOLUNTEER']))
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],6)

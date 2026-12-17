@@ -4,6 +4,7 @@ from storage import DynamoStore,Conflict
 from service import Service,ApiError,canonical,guard
 from photos import S3Photos
 from identity import CognitoIdentity
+from maps import AmazonMaps,DynamoMapCache
 from campaigns import Campaigns,DynamoCampaignRepository
 
 def dispatch(service,actor,method,path,headers,body):
@@ -19,6 +20,14 @@ def dispatch(service,actor,method,path,headers,body):
         match=re.fullmatch(r'/chats/(DONATION|TASK)/([a-zA-Z0-9_-]{1,80})(?:/([0-9]{1,16}))?',route)
         guard(match,404,'NOT_FOUND','Unknown conversation')
         return 200,{'ok':True,'data':service.chat(actor,match.group(1),match.group(2),match.group(3))}
+    if method=='GET' and route=='/maps/config':return 200,{'ok':True,'data':service.map_config(actor)}
+    if method=='GET' and route=='/location-proposals':return 200,{'ok':True,'data':service.location_proposals(actor)}
+    if method=='POST' and route=='/maps/shelter-geocode':return 200,{'ok':True,'data':service.geocode_shelter_proposal(actor,body)}
+    if method=='POST' and route=='/maps/geocode':return 200,{'ok':True,'data':service.geocode_location(actor,body)}
+    if method=='GET' and route.startswith('/maps/route/'):
+        match=re.fullmatch(r'/maps/route/([a-zA-Z0-9_-]{1,80})/([a-zA-Z0-9_-]{1,80})/(Car|Pedestrian)',route)
+        guard(match,404,'NOT_FOUND','Unknown map route')
+        return 200,{'ok':True,'data':service.map_route(actor,*match.groups())}
     if method=="GET" and route=="/overview": return 200,{"ok":True,"data":service.overview(actor)}
     if method=="GET" and route=="/plans/preview": return 200,{"ok":True,"data":service.preview(actor)}
     if method=="GET" and route=="/plans/repair": return 200,{"ok":True,"data":service.repair_preview(actor)}
@@ -64,7 +73,8 @@ def handler(event,context):
                     status,payload=200,{'ok':True,'data':directory.join(actor,campaign_id,headers.get('idempotency-key'),body)}
                 else:
                     photos=S3Photos(os.environ['PHOTO_BUCKET'],campaign_id) if os.environ.get('PHOTO_BUCKET') else None
-                    status,payload=invoke(Service(repo.store(campaign_id),photos,identity),actor,method,path,headers,body)
+                    maps=AmazonMaps(DynamoMapCache(os.environ['TABLE_NAME'],campaign_id),os.environ['MAP_KEY_NAME']) if os.environ.get('MAP_KEY_NAME') else None
+                    status,payload=invoke(Service(repo.store(campaign_id),photos,identity,maps),actor,method,path,headers,body)
     except ApiError as e:
         status,payload=e.status,{'ok':False,'error':{'code':e.code,'message':e.message}}
     except Conflict:
