@@ -192,7 +192,7 @@ class Service:
         delivered=sum(int(p.get('deliveredQty',0)) for p in own_pledges)
         completed=[t for t in all_tasks if t.get('volunteerSub')==actor and t['status']=='COMPLETED']
         stats={'donatedItemsDelivered':delivered,'completedDeliveries':len(completed),'deliveredItemsCarried':sum(int(t['quantity']) for t in completed),'badge':'Warmth delivered' if delivered else 'Verified volunteer' if completed else 'Community member'}
-        rewards=reward_data(rows,actor);stats['points']=rewards['points']
+        rewards=reward_data(rows,actor,self.photos.url if self.photos else None);stats['points']=rewards['points']
         if rewards['points']:stats['badge']=rewards['badge']
         listings=[]
         for pledge in all_pledges:
@@ -314,7 +314,7 @@ class Service:
         if action=='leaderboard_preferences':
             require(m,'DONOR','VOLUNTEER');enabled=b.get('enabled');guard(type(enabled) is bool)
             member=copy.deepcopy(m);member['leaderboardOptIn']=enabled
-            return {'MEMBER#'+actor:member},{'message':'Your first name and last initial are visible on this campaign leaderboard' if enabled else 'Your leaderboard profile is private'}
+            return {'MEMBER#'+actor:member},{'message':'Your shortened name and profile photo are visible on this campaign leaderboard' if enabled else 'Your leaderboard profile is private'}
         if action in {'chat_message','read_chat'}:
             kind=b.get('kind');entity_id=b.get('entityId');guard(kind in {'DONATION','TASK'} and isinstance(entity_id,str))
             key=kind+':'+entity_id

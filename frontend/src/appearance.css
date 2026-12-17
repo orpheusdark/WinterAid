@@ -93,3 +93,7 @@
 .operation-tick { width:24px; height:24px; border-radius:50%; background:#2d7656; color:white; flex:none; display:grid; place-items:center; }
 @media(max-width:700px){.operation-toast{bottom:calc(78px + env(safe-area-inset-bottom,0px));}}
 @media(prefers-reduced-motion:reduce){.posting-success .success-orbit span,.posting-success .success-orbit::before,.operation-tick,.operation-toast{animation:none;}.posting-success .success-orbit::before{display:none;}}
+.leaderboard-avatar{display:grid;place-items:center;width:38px;height:38px;flex:0 0 38px;overflow:hidden;border-radius:50%;border:1px solid var(--line);background:#dceee2;color:#2d6248;font-size:12px;font-weight:750}
+.leaderboard-avatar img{width:100%;height:100%;object-fit:cover}
+[data-color=dark] .leaderboard-avatar{background:#294438;color:#d7eedf}
+@media(max-width:400px){.leaderboard li{gap:8px}.leaderboard-avatar{width:34px;height:34px;flex-basis:34px}}

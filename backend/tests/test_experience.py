@@ -193,3 +193,20 @@ class ExperienceTests(unittest.TestCase):
         self.assertEqual(self.service.overview('demo-shelter-y')['incomingDeliveryAlerts'][0]['taskId'],self.task)
         self.complete()
         self.assertEqual(self.service.overview('demo-shelter-y')['incomingDeliveryAlerts'],[])
+    def test_leaderboard_signs_only_photos_from_visible_entries(self):
+        from unittest.mock import Mock
+        photos=Mock()
+        photos.url.side_effect=lambda key:'https://signed.invalid/'+key
+        self.service.photos=photos
+        self.store._items['MEMBER#demo-donor']['photoKey']='donor-avatar'
+        self.store._items['MEMBER#demo-volunteer-one']['photoKey']='volunteer-avatar'
+        self.store._items['MEMBER#demo-volunteer-two'].update(photoKey='hidden-avatar',leaderboardOptIn=False)
+        donor=self.service.overview('another-donor')['rewards']
+        self.assertEqual(set(donor['leaderboards']),{'DONOR'})
+        self.assertEqual(donor['leaderboards']['DONOR'][0]['photoUrl'],'https://signed.invalid/donor-avatar')
+        photos.url.assert_called_once_with('donor-avatar')
+        photos.url.reset_mock()
+        coordinator=self.service.overview('demo-coordinator')['rewards']['leaderboards']
+        self.assertEqual(coordinator['VOLUNTEER'][0]['photoUrl'],'https://signed.invalid/volunteer-avatar')
+        self.assertFalse(any('_avatarKey' in row for board in coordinator.values() for row in board))
+        self.assertEqual({call.args[0] for call in photos.url.call_args_list},{'donor-avatar','volunteer-avatar'})

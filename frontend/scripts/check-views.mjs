@@ -50,6 +50,9 @@ const rewards={role:'DONOR',eligible:true,campaignPoints:3,campaignVolunteerPoin
 const profilePoints=renderToStaticMarkup(React.createElement(Rewards,{data:rewards,busy:false,command:props.command}));
 assert(profilePoints.includes('Warmth points')&&profilePoints.includes('Show my leaderboard entry')&&profilePoints.includes('Your contribution history'));
 assert(profilePoints.includes('Donor leaderboard')&&!profilePoints.includes('Leaderboard role'));
+const withProfilePhoto=renderToStaticMarkup(React.createElement(Rewards,{data:{...rewards,leaderboards:{DONOR:[{...donorRow,photoUrl:'https://example.test/avatar.png'}]}},busy:false,command:props.command}));
+assert(withProfilePhoto.includes('src="https://example.test/avatar.png"'));
+assert(profilePoints.includes('class="leaderboard-avatar" aria-hidden="true">AC</span>'));
 const coordinatorBoard=renderToStaticMarkup(React.createElement(Rewards,{data:{...rewards,role:'COORDINATOR',eligible:false},busy:false,command:props.command}));
 assert(coordinatorBoard.includes('Donors')&&coordinatorBoard.includes('Volunteers'));
 const volunteerPoints=renderToStaticMarkup(React.createElement(Rewards,{data:{...rewards,role:'VOLUNTEER',points:13,completedDeliveries:1,badge:'First delivery'},busy:false,command:props.command}));

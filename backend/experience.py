@@ -21,7 +21,7 @@ def team_rooms(rows,actor):
 BADGES=[(0,'Getting started'),(1,'First warmth'),(25,'Warmth builder'),(100,'Community champion'),(500,'Winter hero')]
 VOLUNTEER_BADGES=[(0,'Getting started'),(10,'First delivery'),(100,'Helping hands'),(500,'Reliable volunteer'),(1000,'Winter ally')]
 
-def reward_data(rows,actor):
+def reward_data(rows,actor,avatar_url=None):
     people=active_people(rows);pledges={p['id']:p for p in entities(rows,'PLEDGE#')}
     awards={'DONOR':{},'VOLUNTEER':{}}
     remaining={pid:min(int(p.get('accepted',0)),int(p.get('deliveredQty',0))) for pid,p in pledges.items()}
@@ -53,7 +53,7 @@ def reward_data(rows,actor):
             own=awards[role].get(sub,[]);total=sum(a['points'] for a in own)
             name=member['displayName'].split();public_name=name[0]+(' '+name[-1][0]+'.' if len(name)>1 else '')
             count=len({a.get('pledgeId',a['taskId']) for a in own})
-            board.append({'name':public_name,'points':total,'donations':count,'contributions':count,'completedDeliveries':len(own) if role=='VOLUNTEER' else 0,'deliveredUnits':sum(a['quantity'] for a in own),'badge':badge_for(role,total),'isYou':sub==actor,'role':role})
+            board.append({'name':public_name,'points':total,'donations':count,'contributions':count,'completedDeliveries':len(own) if role=='VOLUNTEER' else 0,'deliveredUnits':sum(a['quantity'] for a in own),'badge':badge_for(role,total),'isYou':sub==actor,'role':role,'_avatarKey':member.get('photoKey')})
         board.sort(key=lambda r:(-r['points'],r['name'].casefold()))
         last=None;rank=0
         for i,row in enumerate(board):
@@ -61,6 +61,9 @@ def reward_data(rows,actor):
                 if row['points']!=last:rank=i+1;last=row['points']
                 row['rank']=rank
             else:row['rank']=None
+            avatar_key=row.pop('_avatarKey')
+            if i<50 and avatar_key and avatar_url:
+                row['photoUrl']=avatar_url(avatar_key)
         boards[role]=board
     role=viewer_role;eligible=role in awards
     own=awards.get(role,{}).get(actor,[]);points=sum(a['points'] for a in own)
