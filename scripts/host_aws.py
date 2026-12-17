@@ -93,7 +93,7 @@ def main():
         raise SystemExit('Protected endpoint unexpectedly accepted an anonymous request')
     print('Live frontend: ' + origin)
     print('API health, browser preflight and anonymous-access rejection verified.')
-    print('Next: sign in with seeded demo accounts and run role/concurrency tests.')
+    print('Next: sign in with a verified WinterAid account to check the live role-specific screens.')
 
 
 if __name__ == '__main__':

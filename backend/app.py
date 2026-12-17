@@ -15,6 +15,10 @@ def dispatch(service,actor,method,path,headers,body):
     if method=="GET" and route=="/account": return 200,{"ok":True,"data":service.account(actor)}
     if method=="GET" and route=="/messages": return 200,{"ok":True,"data":service.messages(actor)}
     if method=="POST" and route=="/uploads": return 200,{"ok":True,"data":service.upload(actor,body)}
+    if method=='GET' and route.startswith('/chats/'):
+        match=re.fullmatch(r'/chats/(DONATION|TASK)/([a-zA-Z0-9_-]{1,80})(?:/([0-9]{1,16}))?',route)
+        guard(match,404,'NOT_FOUND','Unknown conversation')
+        return 200,{'ok':True,'data':service.chat(actor,match.group(1),match.group(2),match.group(3))}
     if method=="GET" and route=="/overview": return 200,{"ok":True,"data":service.overview(actor)}
     if method=="GET" and route=="/plans/preview": return 200,{"ok":True,"data":service.preview(actor)}
     if method=="GET" and route=="/plans/repair": return 200,{"ok":True,"data":service.repair_preview(actor)}

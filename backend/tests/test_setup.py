@@ -44,6 +44,8 @@ class SetupTests(unittest.TestCase):
         self.cmd('claim',{'id':task['id'],'canCarry':True},'demo-volunteer-one')
         self.cmd('pickup',{'id':task['id'],'confirmedQty':7})
         self.cmd('arrive',{'id':task['id']},'demo-volunteer-one')
+        code=next(t for t in self.svc.overview('demo-shelter-x')['tasks'] if t['id']==task['id'])['handoverCode']
+        self.cmd('verify_handover',{'id':task['id'],'code':code},'demo-volunteer-one')
         self.cmd('confirm',{'id':task['id'],'confirmedQty':7},'demo-shelter-x')
         self.assertEqual(self.svc.overview('demo-coordinator')['stock'][0]['delivered'],7)
     def test_missing_route_cannot_allocate(self):

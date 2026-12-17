@@ -27,6 +27,8 @@ class DonationWorkflowTests(test_setup.SetupTests):
         self.assertTrue(any(n['kind']=='DELIVERY_UPDATE' and 'in transit' in n['text'] for n in self.svc.overview('demo-donor')['notices']))
         self.assertTrue(any('physical pickup' in n['text'] for n in self.svc.overview('demo-shelter-x')['notices']))
         self.cmd('arrive',{'id':task['id']},'demo-volunteer-one')
+        code=next(t for t in self.svc.overview('demo-shelter-x')['tasks'] if t['id']==task['id'])['handoverCode']
+        self.cmd('verify_handover',{'id':task['id'],'code':code},'demo-volunteer-one')
         self.assertEqual([n for n in self.svc.overview('demo-donor')['notices'] if n['kind']=='DELIVERY_CONFIRMED'],[])
         body={'id':task['id'],'confirmedQty':7};key='exact-receipt-key'
         self.svc.command('demo-shelter-x',key,'confirm',body)

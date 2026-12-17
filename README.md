@@ -46,11 +46,16 @@ flowchart TD
  A --> V[Volunteer claims a task and confirms carrying capacity]
  V --> P[Coordinator verifies the exact physical pickup]
  P --> T[Volunteer transports goods and marks arrival]
- T --> R[Assigned shelter confirms the exact quantity received]
- R --> F[Inventory becomes delivered and donor receives appreciation]
+ T --> H[Volunteer verifies the shelter handover code in person]
+ H --> R[Assigned shelter confirms the exact quantity received]
+ R --> F[Inventory becomes delivered and donor earns appreciation and points]
 ```
 
-A pledge does not add stock. Arrival does not complete a delivery: the shelter must confirm receipt. Donation batches retain their IDs through allocation and physical handovers. If demand changes before pickup, the coordinator reviews a repair plan; goods already in transit retain their custody and need coordinator review.
+A pledge does not add stock. For newly allocated live deliveries, the shelter receives a six-digit code at arrival; the assigned volunteer verifies it in person, then the shelter confirms the exact receipt. Five failed attempts lock verification until the coordinator issues a new code. Existing historical receipts remain valid. Arrival or code verification alone does not complete a delivery. Donation batches retain their IDs through allocation and physical handovers. If demand changes before pickup, the coordinator reviews a repair plan; goods already in transit retain their custody and need coordinator review.
+
+Discover separates verified needs from donor-published goods, with search, categories, photos and item details. Donors use a three-step post form, edit or withdraw unreceived posts, and track current and previous donations. Donation conversations connect the donor and coordinators; delivery chats include only the current handover participants. Both remain campaign-scoped.
+
+Warmth points are derived from completed receipts and accepted donor batches: one point per confirmed unit, with no posting or claiming bonus. Genuine previous receipts count automatically. Scores remain private until the donor opts into a campaign leaderboard displaying only their first name and last initial. Points have no cash value.
 
 Delivery status changes create campaign-scoped in-app updates. Opt-in email uses AWS SES and requires production access for general recipients. SMS and external couriers are disabled; deliveries use WinterAid volunteers. Account email verification changes and profile-correction requests are available in Support. An email change updates the Cognito sign-in address; use Support to sync that verified address in any other campaign you joined. A notification worker checks the current verified address and opt-in before sending.
 

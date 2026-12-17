@@ -1,0 +1,159 @@
+import copy,unittest
+from unittest.mock import patch
+from fixtures import fixture
+from storage import MemoryStore
+from service import Service,ApiError
+
+class ExperienceTests(unittest.TestCase):
+    def setUp(self):
+        rows={k:v for k,v in fixture().items() if k=='META' or k.startswith('MEMBER#')}
+        rows['META'].update(mode='LIVE',generation=1,name='Actual drive')
+        rows['MEMBER#another-donor']={'sub':'another-donor','role':'DONOR','displayName':'Other Donor','active':True}
+        rows['MEMBER#demo-donor']['displayName']='Actual Contributor'
+        self.store=MemoryStore(rows);self.service=Service(self.store);self.seq=0
+    def cmd(self,action,body,actor='demo-coordinator',key=None):
+        self.seq+=1
+        if action in {'pledge','edit_pledge'}:body={'description':'Clean usable items with an actual physical handover',**body}
+        return self.service.command(actor,key or 'experience-key-'+str(self.seq),action,body)
+    def prepare(self,quantity=6):
+        self.center=self.cmd('create_location',{'kind':'CENTER','name':'Checked collection','address':'Checked public handover address','checked':True})['id']
+        self.shelter=self.cmd('create_location',{'kind':'SHELTER','name':'Checked shelter','address':'Checked shelter handover address','checked':True})['id']
+        self.cmd('assign_shelter',{'sub':'demo-shelter-x','shelterId':self.shelter,'identityChecked':True,'contactChecked':True})
+        self.cmd('save_route',{'centerId':self.center,'shelterId':self.shelter,'distanceM':2000,'checked':True})
+        self.pledge=self.cmd('pledge',{'centerId':self.center,'sku':'BLANKET','qty':quantity,'listingVisible':True,'title':'Clean actual blankets'},'demo-donor')['id']
+        self.cmd('receive',{'id':self.pledge,'accepted':quantity})
+        self.cmd('requirement',{'sku':'BLANKET','qty':quantity,'priority':'HIGH'},'demo-shelter-x')
+        plan=self.service.preview('demo-coordinator');self.cmd('approve',{'revision':plan['revision'],'digest':plan['digest']})
+        self.task=self.service.overview('demo-coordinator')['tasks'][0]['id'];self.quantity=quantity
+    def arrive(self):
+        self.cmd('claim',{'id':self.task,'canCarry':True},'demo-volunteer-one')
+        self.cmd('pickup',{'id':self.task,'confirmedQty':self.quantity})
+        return self.cmd('arrive',{'id':self.task},'demo-volunteer-one')
+    def verify(self):
+        task=next(t for t in self.service.overview('demo-shelter-x')['tasks'] if t['id']==self.task)
+        return self.cmd('verify_handover',{'id':self.task,'code':task['handoverCode']},'demo-volunteer-one')
+    def complete(self):
+        self.arrive();self.verify();return self.cmd('confirm',{'id':self.task,'confirmedQty':self.quantity},'demo-shelter-x')
+    def test_points_require_a_verified_exact_receipt_and_retries_cannot_duplicate(self):
+        self.prepare();self.arrive()
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
+        with self.assertRaises(ApiError):self.cmd('confirm',{'id':self.task,'confirmedQty':self.quantity},'demo-shelter-x')
+        self.verify();self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
+        body={'id':self.task,'confirmedQty':self.quantity}
+        self.cmd('confirm',body,'demo-shelter-x','same-receipt-key')
+        self.cmd('confirm',body,'demo-shelter-x','same-receipt-key')
+        with self.assertRaises(ApiError):self.cmd('confirm',body,'demo-shelter-x')
+        reward=self.service.overview('demo-donor')['rewards']
+        self.assertEqual(reward['points'],6);self.assertEqual(len(reward['awards']),1);self.assertEqual(reward['badge'],'First warmth')
+        self.assertEqual(reward['leaderboard'],[]);self.assertEqual(reward['completedDonations'],1)
+    def test_handover_code_is_hidden_from_volunteer_coordinator_and_donor(self):
+        self.prepare();result=self.arrive()
+        self.assertNotIn('handoverCode',result['task'])
+        for actor in ['demo-coordinator','demo-volunteer-one']:
+            self.assertNotIn('handoverCode',self.service.overview(actor)['tasks'][0])
+        code=self.service.overview('demo-shelter-x')['tasks'][0]['handoverCode'];self.assertEqual(len(code),6)
+        self.assertNotIn('handoverCode',self.service.overview('demo-donor')['pledges'][0]['tracking'][0])
+        with self.assertRaises(ApiError):self.cmd('verify_handover',{'id':self.task,'code':code},'demo-volunteer-two')
+        self.verify();self.assertNotIn('handoverCode',self.service.overview('demo-shelter-x')['tasks'][0])
+    def test_wrong_code_attempts_are_durable_idempotent_and_lock_at_five(self):
+        self.prepare()
+        with patch('service.secrets.randbelow',side_effect=[123456,654321]):
+            self.arrive();bad={'id':self.task,'code':'000000'}
+            for i in range(5):
+                result=self.cmd('verify_handover',bad,'demo-volunteer-one','wrong-code-'+str(i))
+                self.assertFalse(result['verified'])
+                self.cmd('verify_handover',bad,'demo-volunteer-one','wrong-code-'+str(i))
+            self.assertEqual(self.store.snapshot()['TASK#'+self.task]['handoverFailures'],5)
+            with self.assertRaises(ApiError) as error:self.cmd('verify_handover',{'id':self.task,'code':'123456'},'demo-volunteer-one')
+            self.assertEqual(error.exception.status,429)
+            with self.assertRaises(ApiError):self.cmd('reset_handover',{'id':self.task,'reason':'short'})
+            self.cmd('reset_handover',{'id':self.task,'reason':'Shelter requested a new code after checking identity'})
+            self.assertEqual(self.service.overview('demo-shelter-x')['tasks'][0]['handoverCode'],'654321')
+            self.cmd('verify_handover',{'id':self.task,'code':'654321'},'demo-volunteer-one')
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
+    def test_leaderboard_is_opt_in_shortened_and_does_not_expose_contacts(self):
+        self.prepare();self.complete()
+        self.assertEqual(self.service.overview('another-donor')['rewards']['leaderboard'],[])
+        self.cmd('leaderboard_preferences',{'enabled':True,'points':100000},'demo-donor')
+        board=self.service.overview('another-donor')['rewards']['leaderboard']
+        self.assertEqual(board[0]['name'],'Actual C.');self.assertEqual(board[0]['points'],6)
+        self.assertNotIn('sub',board[0]);self.assertNotIn('email',board[0])
+        self.assertEqual(self.service.overview('another-donor')['rewards']['points'],0)
+        self.cmd('leaderboard_preferences',{'enabled':False},'demo-donor')
+        self.assertEqual(self.service.overview('another-donor')['rewards']['leaderboard'],[])
+    def test_existing_completed_history_earns_points_without_migration_or_new_records(self):
+        self.prepare();self.complete();before=copy.deepcopy(self.store.snapshot())
+        reward=self.service.overview('demo-donor')['rewards'];self.assertEqual(reward['points'],6)
+        self.assertEqual(before,self.store.snapshot())
+        self.store._items['TASK#'+self.task]['status']='ARRIVED'
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
+    def test_listing_visibility_ownership_edit_and_withdrawal(self):
+        center=self.cmd('create_location',{'kind':'CENTER','name':'Real point','address':'Checked public address','checked':True})['id']
+        pledge=self.cmd('pledge',{'centerId':center,'sku':'BLANKET','qty':4,'title':'Actual goods'},'demo-donor')['id']
+        self.assertEqual(self.service.overview('another-donor')['listings'],[])
+        self.cmd('listing_visibility',{'id':pledge,'enabled':True},'demo-donor')
+        public=self.service.overview('another-donor')['listings'][0]
+        self.assertEqual(public['availableQuantity'],4)
+        for field in ['donorSub','email','phoneNumber','photoKeys']:self.assertNotIn(field,public)
+        with self.assertRaises(ApiError):self.cmd('edit_pledge',{'id':pledge,'centerId':center,'sku':'BLANKET','qty':2},'another-donor')
+        self.cmd('edit_pledge',{'id':pledge,'centerId':center,'sku':'JACKET','qty':3,'title':'Actual jackets','listingVisible':True},'demo-donor')
+        self.assertEqual(self.service.overview('another-donor')['listings'][0]['sku'],'JACKET')
+        self.cmd('withdraw_pledge',{'id':pledge},'demo-donor')
+        self.assertEqual(self.service.overview('another-donor')['listings'],[])
+        self.assertEqual(self.service.overview('demo-donor')['pledges'][0]['status'],'WITHDRAWN')
+        self.assertEqual(self.service.overview('demo-coordinator')['stock'],[])
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
+    def test_intake_locks_edits_and_allocation_removes_unavailable_public_goods(self):
+        self.prepare()
+        with self.assertRaises(ApiError):self.cmd('withdraw_pledge',{'id':self.pledge},'demo-donor')
+        with self.assertRaises(ApiError):self.cmd('edit_pledge',{'id':self.pledge,'centerId':self.center,'sku':'BLANKET','qty':10},'demo-donor')
+        self.assertEqual(self.service.overview('another-donor')['listings'],[])
+    def test_donation_chat_is_private_and_has_retry_and_unread_tracking(self):
+        self.prepare();body={'kind':'DONATION','entityId':self.pledge,'text':'Can we agree the collection time?'}
+        result=self.cmd('chat_message',body,'demo-donor','chat-retry-key')
+        self.cmd('chat_message',body,'demo-donor','chat-retry-key')
+        self.assertEqual(len(self.service.chat('demo-coordinator','DONATION',self.pledge)['messages']),1)
+        self.assertEqual(self.service.overview('demo-coordinator')['unreadMessages'],1)
+        for actor in ['another-donor','demo-volunteer-two','demo-shelter-x']:
+            with self.assertRaises(ApiError):self.service.chat(actor,'DONATION',self.pledge)
+        self.cmd('read_chat',{'kind':'DONATION','entityId':self.pledge})
+        self.assertEqual(self.service.overview('demo-coordinator')['unreadMessages'],0)
+        self.assertEqual(result['id'],self.service.chat('demo-coordinator','DONATION',self.pledge)['messages'][0]['id'])
+    def test_delivery_chat_requires_current_assignment_and_is_revoked_on_release(self):
+        self.prepare();body={'kind':'TASK','entityId':self.task,'text':'Please keep the labelled batches together.'}
+        with self.assertRaises(ApiError):self.cmd('chat_message',body,'demo-volunteer-one')
+        self.cmd('claim',{'id':self.task,'canCarry':True},'demo-volunteer-one')
+        self.cmd('chat_message',body,'demo-volunteer-one')
+        for actor in ['demo-donor','demo-shelter-x','demo-coordinator']:
+            self.assertEqual(len(self.service.chat(actor,'TASK',self.task)['messages']),1)
+        with self.assertRaises(ApiError):self.service.chat('demo-volunteer-two','TASK',self.task)
+        self.cmd('release',{'id':self.task},'demo-volunteer-one')
+        with self.assertRaises(ApiError):self.service.chat('demo-volunteer-one','TASK',self.task)
+    def test_chat_history_paginates_without_duplicates(self):
+        self.prepare()
+        for i in range(56):self.cmd('chat_message',{'kind':'DONATION','entityId':self.pledge,'text':'Collection update '+str(i)})
+        page=self.service.chat('demo-donor','DONATION',self.pledge);self.assertEqual(len(page['messages']),50)
+        older=self.service.chat('demo-donor','DONATION',self.pledge,page['olderCursor']);self.assertEqual(len(older['messages']),6)
+        self.assertIsNone(older['olderCursor']);self.assertFalse({m['id'] for m in page['messages']} & {m['id'] for m in older['messages']})
+        self.cmd('read_chat',{'kind':'DONATION','entityId':self.pledge},'demo-donor')
+        self.cmd('chat_message',{'kind':'DONATION','entityId':self.pledge,'text':'A new message after the read marker'})
+        room=next(r for r in self.service.messages('demo-donor')['rooms'] if r['entityId']==self.pledge)
+        self.assertEqual(room['unread'],1)
+    def test_expired_claim_can_be_reopened_by_coordinator_without_changing_stock(self):
+        self.prepare();self.cmd('claim',{'id':self.task,'canCarry':True},'demo-volunteer-one')
+        with self.assertRaises(ApiError):self.cmd('reopen_claim',{'id':self.task})
+        self.store._items['TASK#'+self.task]['claimExpiresAt']=0
+        before=copy.deepcopy(self.service.overview('demo-coordinator')['stock'])
+        with self.assertRaises(ApiError):self.cmd('reopen_claim',{'id':self.task},'demo-donor')
+        self.cmd('reopen_claim',{'id':self.task})
+        task=self.service.overview('demo-coordinator')['tasks'][0]
+        self.assertEqual(task['status'],'OPEN');self.assertIsNone(task['volunteerSub'])
+        self.assertEqual(before,self.service.overview('demo-coordinator')['stock'])
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
+    def test_removed_accounts_do_not_leave_unread_badges_but_history_is_retained(self):
+        self.prepare();result=self.cmd('message',{'recipientSub':'demo-coordinator','text':'A historical conversation'},'demo-donor')
+        self.assertEqual(self.service.overview('demo-coordinator')['unreadMessages'],1)
+        del self.store._items['MEMBER#demo-donor']
+        self.assertEqual(self.service.overview('demo-coordinator')['unreadMessages'],0)
+        self.assertEqual(self.service.messages('demo-coordinator')['messages'],[])
+        self.assertIn('MESSAGE#'+result['id'],self.store.snapshot())
