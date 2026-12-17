@@ -1,8 +1,9 @@
 """Domain commands; all material updates, idempotency and audit are atomic."""
-import hashlib,json,time,uuid,copy,os
+import hashlib,json,time,uuid,copy,os,re
 from decimal import Decimal
 from domain.optimizer import optimize,greedy
 from storage import Conflict
+from catalog import categories,allowed_sku
 
 SKUS={"BLANKET","JACKET","SWEATER","SOCK_PAIR"}
 PRIORITIES={"NORMAL","HIGH","CRITICAL"}
@@ -37,8 +38,45 @@ def inventory_ok(s):
     fields=["available","reserved","inTransit","delivered","lostOrDamaged"]
     guard(all(s[f]>=0 for f in fields) and s["received"]==sum(s[f] for f in fields),409,"INVARIANT","Inventory would become inconsistent")
 
+def donation_ok(p):
+    quantities=[int(p.get(f,0)) for f in ('reservedQty','inTransitQty','deliveredQty')]
+    guard(all(q>=0 for q in quantities) and sum(quantities)<=int(p.get('accepted',0)),409,'INVARIANT','Donation custody would become inconsistent')
+
+def reserve_donations(rows,changes,stock,quantity,strict):
+    contributions=[];remaining=quantity
+    for original in sorted(values(rows,'PLEDGE#'),key=lambda p:(p.get('receivedAt',0),p['id'])):
+        if original['centerId']!=stock['centerId'] or original['sku']!=stock['sku'] or original['status']!='RECEIVED':continue
+        key='PLEDGE#'+original['id'];p=changes.get(key) or get(rows,key)
+        available=int(p['accepted'])-sum(int(p.get(f,0)) for f in ('reservedQty','inTransitQty','deliveredQty'))
+        take=min(remaining,available)
+        if take:
+            p['reservedQty']=int(p.get('reservedQty',0))+take;donation_ok(p);changes[key]=p
+            contributions.append({'pledgeId':p['id'],'donorSub':p['donorSub'],'quantity':take});remaining-=take
+        if not remaining:break
+    guard(not strict or not remaining,409,'DONATION_LEDGER_MISSING','Received stock needs a recorded donor intake before allocation')
+    return contributions
+
+def release_donations(rows,changes,task,quantity):
+    left=quantity;contributions=copy.deepcopy(task.get('donations',[]))
+    for part in reversed(contributions):
+        take=min(left,int(part['quantity']))
+        if take:
+            key='PLEDGE#'+part['pledgeId'];p=changes.get(key) or get(rows,key)
+            p['reservedQty']=int(p.get('reservedQty',0))-take;donation_ok(p);changes[key]=p
+            part['quantity']-=take;left-=take
+        if not left:break
+    return [part for part in contributions if part['quantity']>0]
+
 class Service:
-    def __init__(self,store):self.store=store
+    def __init__(self,store,photos=None,identity=None):self.store=store;self.photos=photos;self.identity=identity
+    def upload(self,actor,body):
+        rows=self.store.snapshot();member=self.member(rows,actor)
+        guard(isinstance(body,dict))
+        purpose=body.get('purpose','donations')
+        guard(purpose in {'donations','avatars'})
+        if purpose=='donations':require(member,'DONOR')
+        guard(self.photos is not None,503,'PHOTOS_UNAVAILABLE','Photo uploads are not configured in this environment')
+        return self.photos.upload(actor,purpose,body.get('contentType'))
     def email_enabled(self,member):
         sender=os.environ.get("NOTIFICATION_SENDER")
         return bool(sender) and (os.environ.get("SES_PRODUCTION_ACCESS")=="true" or member.get("email")==sender)
@@ -49,18 +87,45 @@ class Service:
         rows=self.store.snapshot();member=self.member(rows,actor)
         contacts=[{k:m.get(k) for k in ("sub","displayName","role")} for m in values(rows,"MEMBER#") if m.get("active") and m["sub"]!=actor and m["sub"]!="winteraid-recovery-worker" and (member["role"]=="COORDINATOR" or m["role"]=="COORDINATOR")]
         messages=sorted((m for m in values(rows,"MESSAGE#") if actor in {m["senderSub"],m["recipientSub"]}),key=lambda m:(m["createdAt"],m["id"]))[-100:]
-        return {"contacts":contacts,"messages":messages}
+        announcements=sorted((a for a in values(rows,'ANNOUNCEMENT#') if member['role']=='COORDINATOR' or a['audience'] in {'ALL',member['role']}),key=lambda a:a['createdAt'])[-30:]
+        return {"contacts":contacts,"messages":messages,"announcements":announcements,"canAnnounce":member['role']=='COORDINATOR'}
     def member(self,rows,actor):
         m=rows.get("MEMBER#"+actor)
         guard(m and m.get("active"),403,"FORBIDDEN","No active campaign membership")
         return m
     def overview(self,actor):
-        rows=self.store.snapshot(); m=self.member(rows,actor); role=m["role"]
-        stock=values(rows,"STOCK#"); reqs=values(rows,"REQ#"); pledges=values(rows,"PLEDGE#"); tasks=values(rows,"TASK#")
-        if role=="DONOR": pledges=[p for p in pledges if p["donorSub"]==actor]; reqs=[]; tasks=[]; stock=[]
-        elif role=="SHELTER": reqs=[r for r in reqs if r["shelterId"]==m["shelterId"]]; tasks=[t for t in tasks if t["shelterId"]==m["shelterId"]]; pledges=[]; stock=[]
-        elif role=="VOLUNTEER": tasks=[t for t in tasks if t["status"]=="OPEN" or t.get("volunteerSub")==actor]; pledges=[]; stock=[]; reqs=[]
-        return {"member":m,"campaign":rows["META"],"stock":stock,"requirements":[{**r,"need":need(r),"allocatable":unallocated(r),"overcommit":overcommit(r)} for r in reqs],"pledges":pledges,"tasks":tasks,"centers":values(rows,"CENTER#"),"shelters":values(rows,"SHELTER#"),"routes":values(rows,"ROUTE#") if role=="COORDINATOR" else [],"events":sorted((e for e in values(rows,"EVENT#") if int(e.get("revision",0))>=int(rows["META"].get("liveSinceRevision",0))),key=lambda e:e["timestamp"],reverse=True)[:12] if role=="COORDINATOR" else [],"shelterMembers":[{k:p.get(k) for k in ("sub","displayName","shelterId","active")} for p in values(rows,"MEMBER#") if p["role"]=="SHELTER"] if role=="COORDINATOR" else [],"pendingMembers":[{k:p.get(k) for k in ("sub","displayName","role","email")} for p in values(rows,"MEMBER#") if not p.get("active")] if role=="COORDINATOR" else [],"unreadMessages":sum(1 for msg in values(rows,"MESSAGE#") if msg["recipientSub"]==actor and not msg.get("readAt")),"emailEnabled":self.email_enabled(m)}
+        rows=self.store.snapshot();m=self.member(rows,actor);role=m['role']
+        all_tasks=values(rows,'TASK#');all_pledges=values(rows,'PLEDGE#')
+        stock=values(rows,'STOCK#');reqs=values(rows,'REQ#');pledges=all_pledges;tasks=all_tasks
+        if role=='DONOR':pledges=[p for p in pledges if p['donorSub']==actor];reqs=[];tasks=[];stock=[]
+        elif role=='SHELTER':reqs=[r for r in reqs if r['shelterId']==m.get('shelterId')];tasks=[t for t in tasks if t['shelterId']==m.get('shelterId')];pledges=[];stock=[]
+        elif role=='VOLUNTEER':tasks=[t for t in tasks if t['status']=='OPEN' or t.get('volunteerSub')==actor];pledges=[];stock=[];reqs=[]
+        pledge_views=[]
+        for p in pledges:
+            tracking=[{'id':t['id'],'status':t['status'],'quantity':next(part['quantity'] for part in t.get('donations',[]) if part['pledgeId']==p['id']),'shelterName':rows.get('SHELTER#'+t['shelterId'],{}).get('name','Shelter')} for t in all_tasks if any(part['pledgeId']==p['id'] for part in t.get('donations',[]))]
+            pledge_views.append({**p,'photos':self.photos.urls(p.get('photoKeys',[])) if self.photos else [],'tracking':tracking})
+        public_requirements=[]
+        for r in values(rows,'REQ#'):
+            shelter=rows.get('SHELTER#'+r['shelterId'])
+            verified_member=any(person['role']=='SHELTER' and person.get('active') and person.get('shelterId')==r['shelterId'] and (rows['META'].get('mode')!='LIVE' or (person.get('identityVerified') and person.get('contactVerified'))) for person in values(rows,'MEMBER#'))
+            if shelter and shelter.get('verified') and verified_member and unallocated(r)>0:
+                public_requirements.append({'id':r['id'],'sku':r['sku'],'priority':r['priority'],'need':unallocated(r),'shelterName':shelter['name'],'address':shelter.get('address','')})
+        own_pledges=[p for p in all_pledges if p['donorSub']==actor]
+        delivered=sum(int(p.get('deliveredQty',0)) for p in own_pledges)
+        completed=[t for t in all_tasks if t.get('volunteerSub')==actor and t['status']=='COMPLETED']
+        stats={'donatedItemsDelivered':delivered,'completedDeliveries':len(completed),'deliveredItemsCarried':sum(int(t['quantity']) for t in completed),'badge':'Warmth delivered' if delivered else 'Verified volunteer' if completed else 'Community member'}
+        profile={**m,'photoUrl':self.photos.url(m['photoKey']) if self.photos and m.get('photoKey') else None,'stats':stats}
+        return {'member':m,'profile':profile,'campaign':rows['META'],'stock':stock,
+            'requirements':[{**r,'need':need(r),'allocatable':unallocated(r),'overcommit':overcommit(r)} for r in reqs],
+            'globalRequirements':public_requirements,'categories':categories(rows),'pledges':pledge_views,'tasks':tasks,
+            'centers':values(rows,'CENTER#'),'shelters':values(rows,'SHELTER#'),'routes':values(rows,'ROUTE#') if role=='COORDINATOR' else [],
+            'events':sorted((e for e in values(rows,'EVENT#') if int(e.get('revision',0))>=int(rows['META'].get('liveSinceRevision',0))),key=lambda e:e['timestamp'],reverse=True)[:12] if role=='COORDINATOR' else [],
+            'shelterMembers':[{k:p.get(k) for k in ('sub','displayName','shelterId','active','identityVerified','contactVerified')} for p in values(rows,'MEMBER#') if p['role']=='SHELTER'] if role=='COORDINATOR' else [],
+            'pendingMembers':[{k:p.get(k) for k in ('sub','displayName','role','email','emailVerified')} for p in values(rows,'MEMBER#') if not p.get('active')] if role=='COORDINATOR' else [],
+            'supportRequests':[p for p in values(rows,'SUPPORT#') if role=='COORDINATOR' or p['memberSub']==actor],
+            'notices':sorted((n for n in values(rows,'NOTICE#') if n['recipientSub']==actor),key=lambda n:n['createdAt'],reverse=True)[:30],
+            'unreadMessages':sum(1 for msg in values(rows,'MESSAGE#') if msg['recipientSub']==actor and not msg.get('readAt')),
+            'emailEnabled':self.email_enabled(m),'photosEnabled':self.photos is not None,'smsEnabled':False}
     def preview_data(self,rows):
         stocks=[{**s,"available":int(s["available"])} for s in values(rows,"STOCK#") if s["available"]>0]
         reqs=[{**r,"need":unallocated(r)} for r in values(rows,"REQ#") if unallocated(r)>0 and overcommit(r)==0]
@@ -111,6 +176,51 @@ class Service:
         raise ApiError(409,"CONFLICT","The campaign changed; refresh and retry")
     def _apply(self,rows,m,actor,action,b):
         changes={}; identity=uuid.uuid4().hex[:12]
+        if action=='create_category':
+            require(m,'COORDINATOR');guard(len(categories(rows))<40,422,'PILOT_LIMIT','Use up to 40 donation categories')
+            category={'id':'ITEM_'+identity.upper(),'name':text_field(b.get('name'),'Category name',maximum=60),'group':text_field(b.get('group'),'Category group',maximum=60),'unit':text_field(b.get('unit'),'Counting unit',maximum=24),'active':True}
+            guard(not any(c['name'].casefold()==category['name'].casefold() for c in categories(rows)),409,'CATEGORY_EXISTS','This category already exists')
+            return {'CATEGORY#'+category['id']:category},{'id':category['id'],'message':'Donation category added'}
+        if action=='profile_photo':
+            guard(self.photos is not None,503,'PHOTOS_UNAVAILABLE','Photo uploads are not configured')
+            key=b.get('photoKey');self.photos.validate(actor,[key],'avatars')
+            member=copy.deepcopy(m);member['photoKey']=key
+            return {'MEMBER#'+actor:member},{'message':'Profile photo saved'}
+        if action=='sync_contact':
+            guard(self.identity is not None,503,'IDENTITY_UNAVAILABLE','Contact verification is not configured')
+            verified=self.identity.contact(actor)
+            guard(verified.get('email_verified')=='true',409,'EMAIL_UNVERIFIED','Verify your new email code first')
+            member=copy.deepcopy(m)
+            if member.get('email')!=verified['email']:member['emailNotifications']=False
+            member.update(email=verified['email'],emailVerified=True)
+            return {'MEMBER#'+actor:member},{'message':'Verified email saved to your campaign profile'}
+        if action=='request_profile_change':
+            name=str(b.get('name','')).strip();email=str(b.get('email','')).strip().lower();phone=str(b.get('phone','')).strip()
+            guard(name or email or phone,message='Enter at least one requested change')
+            guard(not name or len(name)<=80,message='Name must be up to 80 characters')
+            guard(not email or bool(re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email)),message='Enter a valid email address')
+            guard(not phone or bool(re.fullmatch(r'\+[1-9][0-9]{7,14}',phone)),message='Use an international phone number, including + and country code')
+            guard(sum(1 for r in values(rows,'SUPPORT#') if r['memberSub']==actor and r['status']=='OPEN')<3,409,'REQUEST_PENDING','You already have open profile requests')
+            request={'id':identity,'memberSub':actor,'memberName':m['displayName'],'name':name,'email':email,'phone':phone,'reason':text_field(b.get('reason'),'Reason',5,500),'status':'OPEN','createdAt':int(time.time()*1000)}
+            return {'SUPPORT#'+identity:request},{'message':'Profile-change request sent to the coordinator','id':identity}
+        if action=='resolve_profile_change':
+            require(m,'COORDINATOR');request=get(rows,'SUPPORT#'+str(b.get('id')));guard(request['status']=='OPEN',409,'INVALID_STATE','This request has already been reviewed')
+            approved=b.get('approved');guard(type(approved) is bool)
+            member=get(rows,'MEMBER#'+request['memberSub'])
+            if approved:
+                guard(b.get('identityChecked') is True,message='Confirm the identity check before changing a profile')
+                if request['email']:guard(member.get('email')==request['email'] and member.get('emailVerified'),409,'EMAIL_VERIFICATION_REQUIRED','The member must verify the new email in Profile first')
+                if request['phone']:guard(b.get('contactChecked') is True,message='Confirm that you verified the requested phone number')
+                if request['name']:member['displayName']=request['name']
+                if request['phone']:member.update(phoneNumber=request['phone'],phoneVerification='COORDINATOR_CHECKED')
+                changes['MEMBER#'+member['sub']]=member
+            request.update(status='RESOLVED' if approved else 'REJECTED',reviewedBy=actor,reviewedAt=int(time.time()*1000))
+            changes['SUPPORT#'+request['id']]=request
+            return changes,{'message':'Profile request reviewed'}
+        if action=='announcement':
+            require(m,'COORDINATOR');audience=b.get('audience');guard(audience in {'ALL','DONOR','VOLUNTEER','SHELTER'})
+            announcement={'id':identity,'audience':audience,'text':text_field(b.get('text'),'Update',1,2000),'senderName':m['displayName'],'createdAt':int(time.time()*1000)}
+            return {'ANNOUNCEMENT#'+identity:announcement},{'message':'Campaign update posted'}
         if action=="campaign_settings":
             require(m,"COORDINATOR");meta=copy.deepcopy(rows["META"])
             name=text_field(b.get("name"),"Campaign name",maximum=80)
@@ -139,6 +249,9 @@ class Service:
             if member.get("shelterId")!=shelter["id"]:
                 guard(not any(t["shelterId"]==member.get("shelterId") and t["status"] in {"CLAIMED","PICKED_UP","ARRIVED"} for t in values(rows,"TASK#")),409,"ACTIVE_HANDOVER","Finish current handovers before changing the shelter assignment")
             member["shelterId"]=shelter["id"]
+            if rows['META'].get('mode')=='LIVE':
+                guard(b.get('identityChecked') is True and b.get('contactChecked') is True,message='Verify the shelter representative identity and contact before linking')
+                member.update(identityVerified=True,contactVerified=True,verifiedBy=actor)
             return {"MEMBER#"+member["sub"]:member},{"message":"Shelter account linked to its verified location"}
         if action=="message":
             recipient=get(rows,"MEMBER#"+str(b.get("recipientSub")))
@@ -169,6 +282,9 @@ class Service:
             if pending["role"]=="SHELTER":
                 shelter=get(rows,"SHELTER#"+str(b.get("shelterId")));guard(shelter.get("verified"));pending["shelterId"]=shelter["id"]
             pending["active"]=True
+            if rows['META'].get('mode')=='LIVE':
+                guard(b.get('identityChecked') is True and b.get('contactChecked') is True,message='Check the member identity and contact details before approval')
+                pending.update(identityVerified=True,contactVerified=True,verifiedBy=actor)
             return {"MEMBER#"+pending["sub"]:pending},{"message":"Campaign membership approved"}
         if action=="repair":
             require(m,"COORDINATOR");plan=self.repair_data(rows)
@@ -179,6 +295,7 @@ class Service:
                 s=changes.get(sk) or get(rows,sk);r=changes.get(rk) or get(rows,rk);q=release["quantity"]
                 s["reserved"]-=q;s["available"]+=q;r["committed"]-=q;inventory_ok(s)
                 # A changed carrying commitment requires a fresh volunteer claim.
+                t['donations']=release_donations(rows,changes,t,q)
                 t.update(quantity=release["remaining"],status="OPEN" if release["remaining"] else "CANCELLED",volunteerSub=None,claimExpiresAt=None)
                 t["releasedQuantity"]=int(t.get("releasedQuantity",0))+q
                 changes.update({sk:s,rk:r,"TASK#"+t["id"]:t})
@@ -186,20 +303,29 @@ class Service:
             return changes,{"id":identity,"message":"Excess uncollected stock released; run allocation to review new destinations"}
         if action=="pledge":
             require(m,"DONOR"); center=get(rows,"CENTER#"+str(b.get("centerId")));sku=b.get("sku");q=qty(b.get("qty"))
-            guard(center["verified"] and sku in SKUS)
-            changes["PLEDGE#"+identity]={"id":identity,"donorSub":actor,"centerId":center["id"],"sku":sku,"pledged":q,"accepted":0,"status":"PLEDGED"}
+            guard(center["verified"] and allowed_sku(rows,sku))
+            title=b.get('title',str(sku).replace('_',' ').title());description=b.get('description','')
+            title=text_field(title,'Donation title',1,100)
+            description=text_field(description,'Item description',10 if rows['META'].get('mode')=='LIVE' else 0,1500)
+            condition=b.get('condition','CLEAN_USABLE');guard(condition in {'CLEAN_USABLE','NEEDS_INSPECTION'})
+            keys=b.get('photoKeys',[])
+            guard(isinstance(keys,list) and len(keys)<=6,message='Use up to six photos')
+            if keys:
+                guard(self.photos is not None,503,'PHOTOS_UNAVAILABLE','Photo uploads are not configured');self.photos.validate(actor,keys)
+            changes["PLEDGE#"+identity]={"id":identity,"donorSub":actor,"centerId":center["id"],"sku":sku,"pledged":q,"accepted":0,"status":"PLEDGED",'title':title,'description':description,'condition':condition,'photoKeys':keys,'createdAt':int(time.time()*1000),'reservedQty':0,'inTransitQty':0,'deliveredQty':0}
             return changes,{"id":identity,"message":"Pledge submitted; stock not yet available"}
         if action=="receive":
             require(m,"COORDINATOR");p=get(rows,"PLEDGE#"+str(b.get("id")));guard(p["status"]=="PLEDGED",409,"ALREADY_RECEIVED","Pledge has already been received")
             a=qty(b.get("accepted"),0);r=qty(b.get("rejected",0),0);guard(a+r<=p["pledged"],message="Accepted plus rejected exceeds pledge")
             sid=p["centerId"]+"#"+p["sku"];sk="STOCK#"+sid
             s=copy.deepcopy(rows.get(sk,{"id":sid,"centerId":p["centerId"],"sku":p["sku"],"received":0,"available":0,"reserved":0,"inTransit":0,"delivered":0,"lostOrDamaged":0}))
-            s["received"]+=a;s["available"]+=a; inventory_ok(s); p.update(accepted=a,rejected=r,unreceived=p["pledged"]-a-r,status="RECEIVED")
+            s["received"]+=a;s["available"]+=a; inventory_ok(s); p.update(accepted=a,rejected=r,unreceived=p["pledged"]-a-r,status="RECEIVED",receivedAt=int(time.time()*1000),reservedQty=0,inTransitQty=0,deliveredQty=0)
             changes.update({sk:s,"PLEDGE#"+p["id"]:p});return changes,{"message":f"Verified {a} items at collection center"}
         if action=="requirement":
             require(m,"SHELTER");guard(m.get("shelterId") and "SHELTER#"+m["shelterId"] in rows,409,"SHELTER_SETUP_REQUIRED","Ask a coordinator to link your account to a verified shelter")
             shelter=get(rows,"SHELTER#"+m["shelterId"]);sku=b.get("sku");priority=b.get("priority")
-            guard(shelter["verified"] and sku in SKUS and priority in PRIORITIES)
+            guard(shelter["verified"] and allowed_sku(rows,sku) and priority in PRIORITIES)
+            if rows['META'].get('mode')=='LIVE':guard(m.get('identityVerified') and m.get('contactVerified'),403,'VERIFICATION_REQUIRED','A coordinator must verify your identity and contact before you publish requirements')
             r={"id":identity,"shelterId":shelter["id"],"sku":sku,"priority":priority,"target":qty(b.get("qty")),"externalReceived":0,"received":0,"committed":0}
             return {"REQ#"+identity:r},{"id":identity,"message":"Requirement created"}
         if action=="external":
@@ -219,7 +345,8 @@ class Service:
                 changes.update({sk:s,rk:r})
                 while q:
                     chunk=min(q,40);q-=chunk;tid=uuid.uuid4().hex[:12]
-                    changes["TASK#"+tid]={**a,"id":tid,"quantity":chunk,"status":"OPEN","volunteerSub":None}
+                    contributions=reserve_donations(rows,changes,s,chunk,rows['META'].get('mode')=='LIVE')
+                    changes["TASK#"+tid]={**a,"id":tid,"quantity":chunk,"status":"OPEN","volunteerSub":None,'donations':contributions}
             changes["PLAN#"+identity]={"id":identity,"snapshot":plan,"status":"APPROVED"}
             return changes,{"id":identity,"message":"Allocation approved atomically"}
         if action in {"claim","release","pickup","arrive","confirm","expire"}:
@@ -242,5 +369,18 @@ class Service:
                 require(m,"SHELTER");guard(m["shelterId"]==t["shelterId"],403,"FORBIDDEN","Not your shelter")
                 guard(t["status"]=="ARRIVED" and qty(b.get("confirmedQty"))==q and need(r)>=q and r["committed"]>=q,409,"INVALID_STATE","Exact receipt cannot be confirmed; coordinator review required")
                 s["inTransit"]-=q;s["delivered"]+=q;r["committed"]-=q;r["received"]+=q;t["status"]="COMPLETED";changes.update({"STOCK#"+s["id"]:s,"REQ#"+r["id"]:r})
+            if action in {'pickup','confirm'}:
+                for part in t.get('donations',[]):
+                    key='PLEDGE#'+part['pledgeId'];p=changes.get(key) or get(rows,key);amount=int(part['quantity'])
+                    if action=='pickup':
+                        p['reservedQty']=int(p.get('reservedQty',0))-amount;p['inTransitQty']=int(p.get('inTransitQty',0))+amount
+                    else:
+                        p['inTransitQty']=int(p.get('inTransitQty',0))-amount;p['deliveredQty']=int(p.get('deliveredQty',0))+amount
+                        notice_id='delivery-'+t['id']+'-'+p['id']
+                        changes['NOTICE#'+notice_id]={'id':notice_id,'recipientSub':p['donorSub'],'kind':'DELIVERY_CONFIRMED','pledgeId':p['id'],'taskId':t['id'],'quantity':amount,'text':f'Thank you! {amount} of your donated items reached a shelter and their receipt was confirmed.','createdAt':int(time.time()*1000)}
+                        donor=rows.get('MEMBER#'+p['donorSub'],{})
+                        if self.email_enabled(donor) and donor.get('emailNotifications') and donor.get('emailVerified'):
+                            changes['OUTBOX#'+notice_id]={'id':notice_id,'recipientEmail':donor['email'],'kind':'DELIVERY_CONFIRMED','quantity':amount,'status':'PENDING','createdAt':int(time.time()*1000)}
+                    donation_ok(p);changes[key]=p
             inventory_ok(s);changes["TASK#"+t["id"]]=t; return changes,{"message":t["status"].replace("_"," ").title(),"task":t}
         raise ApiError(404,"NOT_FOUND","Unknown command")

@@ -1,11 +1,11 @@
 export type Session = {accessToken:string;refreshToken:string;expiresAt:number};
 const storageKey='winteraid.session';
-export async function cognito(action:string,body:Record<string,unknown>){
+export async function cognito(action:string,body:Record<string,unknown>,includeClient=true){
   const region=import.meta.env.VITE_AWS_REGION;
   if(!region||!import.meta.env.VITE_COGNITO_CLIENT_ID)throw new Error('Sign-in is being configured. Please try again shortly.');
   const response=await fetch(`https://cognito-idp.${region}.amazonaws.com/`,{
     method:'POST',headers:{'Content-Type':'application/x-amz-json-1.1','X-Amz-Target':'AWSCognitoIdentityProviderService.'+action},
-    body:JSON.stringify({ClientId:import.meta.env.VITE_COGNITO_CLIENT_ID,...body})
+    body:JSON.stringify({...(includeClient?{ClientId:import.meta.env.VITE_COGNITO_CLIENT_ID}:{}),...body})
   });
   const data=await response.json();
   if(!response.ok)throw new Error(data.message||'Unable to complete this request. Please try again.');

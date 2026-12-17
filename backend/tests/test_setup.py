@@ -13,6 +13,8 @@ class SetupTests(unittest.TestCase):
         self.store=MemoryStore(rows);self.svc=Service(self.store);self.sequence=0
     def cmd(self,action,body,actor='demo-coordinator'):
         self.sequence+=1
+        if action=='pledge':body={'description':'Actual clean usable essentials for the checked drive',**body}
+        if action=='assign_shelter':body={**body,'identityChecked':True,'contactChecked':True}
         return self.svc.command(actor,'setup-key-'+str(self.sequence),action,body)
     def location(self,kind,name):
         return self.cmd('create_location',{'kind':kind,'name':name,'address':'Verified public handover address','checked':True})['id']

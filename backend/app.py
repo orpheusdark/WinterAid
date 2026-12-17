@@ -2,6 +2,8 @@
 import json,os
 from storage import DynamoStore,Conflict
 from service import Service,ApiError,canonical,guard
+from photos import S3Photos
+from identity import CognitoIdentity
 
 def dispatch(service,actor,method,path,headers,body):
     if method=="GET" and path=="/health": return 200,{"ok":True,"service":"WinterAid"}
@@ -11,6 +13,7 @@ def dispatch(service,actor,method,path,headers,body):
     route=path[len(prefix):]
     if method=="GET" and route=="/account": return 200,{"ok":True,"data":service.account(actor)}
     if method=="GET" and route=="/messages": return 200,{"ok":True,"data":service.messages(actor)}
+    if method=="POST" and route=="/uploads": return 200,{"ok":True,"data":service.upload(actor,body)}
     if method=="GET" and route=="/overview": return 200,{"ok":True,"data":service.overview(actor)}
     if method=="GET" and route=="/plans/preview": return 200,{"ok":True,"data":service.preview(actor)}
     if method=="GET" and route=="/plans/repair": return 200,{"ok":True,"data":service.repair_preview(actor)}
@@ -37,7 +40,10 @@ def handler(event,context):
     except (ValueError,TypeError):return {"statusCode":400,"headers":{"content-type":"application/json"},"body":'{"ok":false,"error":{"code":"INVALID_JSON","message":"Invalid JSON"}}'}
     try:
         if path=="/health" and method=="GET":status,payload=200,{"ok":True,"service":"WinterAid"}
-        else:status,payload=invoke(Service(DynamoStore(os.environ["TABLE_NAME"],os.environ["CAMPAIGN_ID"])),actor,method,path,headers,body)
+        else:
+            photos=S3Photos(os.environ["PHOTO_BUCKET"],os.environ["CAMPAIGN_ID"]) if os.environ.get("PHOTO_BUCKET") else None
+            identity=CognitoIdentity(headers.get('authorization','').removeprefix('Bearer ').removeprefix('bearer '))
+            status,payload=invoke(Service(DynamoStore(os.environ["TABLE_NAME"],os.environ["CAMPAIGN_ID"]),photos,identity),actor,method,path,headers,body)
     except Exception as e:
         print(json.dumps({"event":"request_failed","type":type(e).__name__,"requestId":getattr(context,"aws_request_id","unknown")}))
         status,payload=500,{"ok":False,"error":{"code":"INTERNAL","message":"Request failed; retry safely"}}

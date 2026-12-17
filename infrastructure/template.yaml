@@ -39,6 +39,27 @@ Globals:
         SES_PRODUCTION_ACCESS: !Ref SesProductionAccess
         WEB_ORIGIN: !Ref AllowedOrigin
 Resources:
+  DonationPhotos:
+    Type: AWS::S3::Bucket
+    Properties:
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref AllowedOrigin]
+            AllowedMethods: [GET,POST,HEAD]
+            AllowedHeaders: ['*']
+            MaxAge: 300
   OperationsTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -192,11 +213,17 @@ Resources:
     Properties:
       CodeUri: ../backend/
       Handler: app.handler
+      Environment:
+        Variables:
+          PHOTO_BUCKET: !Ref DonationPhotos
       Policies:
         - Statement:
             - Effect: Allow
               Action: [dynamodb:GetItem,dynamodb:Query,dynamodb:PutItem,dynamodb:UpdateItem,dynamodb:ConditionCheckItem]
               Resource: !GetAtt OperationsTable.Arn
+            - Effect: Allow
+              Action: [s3:GetObject,s3:PutObject]
+              Resource: !Sub ${DonationPhotos.Arn}/uploads/${CampaignId}/*
       Events:
         CorsPreflight:
           Type: HttpApi
@@ -270,3 +297,5 @@ Outputs:
     Value: !Ref AWS::Region
   Campaign:
     Value: !Ref CampaignId
+  PhotoBucket:
+    Value: !Ref DonationPhotos
