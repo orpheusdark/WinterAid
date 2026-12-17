@@ -7,6 +7,8 @@ import {Auth} from './Authentication';
 import {Logo,NavIcon} from './Brand';
 import {Donations,DonationCards,PostDonation} from './Donations';
 import {Marketplace} from './Marketplace';
+import {IncomingDeliveryDialog} from './DeliveryTracking';
+import type {IncomingDeliveryAlert} from './DeliveryTracking';
 import {Deliveries} from './Deliveries';
 import {RoleHome,screenLabels} from './RoleHome';
 import {ShelterLocationSetup} from './ShelterLocations';
@@ -26,7 +28,7 @@ type Requirement = {id:string;shelterId:string;sku:string;target:number;priority
 type Location = {id:string;name:string;address?:string;verified:boolean;latitudeE6?:number;longitudeE6?:number;coordinatesVerified?:boolean};
 type RoadRoute = {centerId:string;shelterId:string;distanceM:number;source:string};
 type Event = {action:string;actor:string;timestamp:number;summary:string;revision:number};
-type Overview = {mapsEnabled:boolean;listings:Listing[];rewards:RewardsData;profile:Member&{photoUrl?:string;phoneNumber?:string;stats:{donatedItemsDelivered:number;completedDeliveries:number;badge:string}};categories:Category[];globalRequirements:Need[];notices:Notice[];supportRequests:SupportRequest[];photosEnabled:boolean;member:Member;campaign:{revision:number;mode:string;name?:string;radiusM:number;claimTtlSec:number};stock:Stock[];requirements:Requirement[];pledges:Pledge[];tasks:Task[];centers:Location[];shelters:Location[];events:Event[];pendingMembers:Member[];shelterMembers:Member[];routes:RoadRoute[];unreadMessages:number;unreadAnnouncements?:number;emailEnabled:boolean};
+type Overview = {incomingDeliveryAlerts?:IncomingDeliveryAlert[];mapsEnabled:boolean;listings:Listing[];rewards:RewardsData;profile:Member&{photoUrl?:string;phoneNumber?:string;stats:{donatedItemsDelivered:number;completedDeliveries:number;badge:string}};categories:Category[];globalRequirements:Need[];notices:Notice[];supportRequests:SupportRequest[];photosEnabled:boolean;member:Member;campaign:{revision:number;mode:string;name?:string;radiusM:number;claimTtlSec:number};stock:Stock[];requirements:Requirement[];pledges:Pledge[];tasks:Task[];centers:Location[];shelters:Location[];events:Event[];pendingMembers:Member[];shelterMembers:Member[];routes:RoadRoute[];unreadMessages:number;unreadAnnouncements?:number;emailEnabled:boolean};
 type Allocation = {stockId:string;requirementId:string;centerId:string;shelterId:string;sku:string;quantity:number;distanceM:number};
 type Result = {allocated:number;unmet:number;unitMeters:number;allocations:Allocation[]};
 type Plan = {revision:number;digest:string;routeSource:string;baseline:Result;optimized:Result};
@@ -64,9 +66,11 @@ function App(){
   const [plan,setPlan]=useState<Plan|null>(null);
   const [repair,setRepair]=useState<Repair|null>(null);
   const [view,setView]=useState('Overview');
+  const [trackingId,setTrackingId]=useState<string|null>(null);
+  const [handledDeliveryAlerts,setHandledDeliveryAlerts]=useState<string[]>([]);
   const [announcementFocus,setAnnouncementFocus]=useState(false);
   useEffect(()=>{if(view!=='Messages')setAnnouncementFocus(false)},[view]);
-  useEffect(()=>{window.scrollTo({top:0});},[view]);
+  useEffect(()=>{window.scrollTo({top:0});if(view!=='Deliveries'&&view!=='Overview')setTrackingId(null)},[view]);
   const [postDraft,setPostDraft]=useState<{seed?:Partial<Pledge>;editing:boolean;key:string}>({editing:false,key:'initial'});
   const [chatTarget,setChatTarget]=useState<ChatTarget|undefined>();
   const [questionListingId,setQuestionListingId]=useState<string|undefined>();
@@ -77,6 +81,8 @@ function App(){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
+  const [operationFeedback,setOperationFeedback]=useState('');
+  useEffect(()=>{if(!operationFeedback)return;const timer=window.setTimeout(()=>setOperationFeedback(''),4200);return()=>clearTimeout(timer)},[operationFeedback]);
   const [load,setLoad]=useState(false);
   const pending=useRef<{signature:string;key:string}|null>(null);
   const generation=useRef(0);
@@ -102,7 +108,7 @@ function App(){
   async function loadDirectory(){const next=await api<CampaignDirectory>('/v1/campaigns');if(authentication.current===(token||actor))setDirectory(next)}
   useEffect(()=>{let active=true;setDirectory(null);if(enabled)void api<CampaignDirectory>('/v1/campaigns').then(next=>{if(active)setDirectory(next)}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[actor,token]);
   useEffect(()=>{setCampaign(sessionStorage.getItem(selectionKey)||defaultCampaign)},[selectionKey]);
-  function selectCampaign(id:string){if(busy)return;sessionStorage.setItem(selectionKey,id);if(id===campaign){setView('Overview');void refresh();return;}generation.current++;setData(null);setAccount(null);setPlan(null);setRepair(null);pending.current=null;setView('Overview');setError('');setNotice('');setCampaign(id)}
+  function selectCampaign(id:string){if(busy)return;sessionStorage.setItem(selectionKey,id);if(id===campaign){setView('Overview');void refresh();return;}generation.current++;setTrackingId(null);setHandledDeliveryAlerts([]);setData(null);setAccount(null);setPlan(null);setRepair(null);pending.current=null;setView('Overview');setError('');setNotice('');setCampaign(id)}
   async function joinedCampaign(id:string){await loadDirectory();if(id===campaign){setView('Overview');await refresh()}else selectCampaign(id)}
   async function refresh(){
     const gen=++generation.current;setLoad(true);
@@ -125,7 +131,7 @@ function App(){
     try{
       const result=await api<{message:string;verified?:boolean}>('/commands/'+name,'POST',body,key);
       if(authentication.current!==(token||actor)||selectedCampaign.current!==campaign)return false;
-      pending.current=null;setNotice(result.message);setPlan(null);setRepair(null);await refresh();if(result.verified===false){setError(result.message);setNotice('');return false}return true;
+      pending.current=null;if(['approve','receive','pickup','confirm','arrive','claim'].includes(name))setOperationFeedback(result.message);else if(name!=='read_delivery_alert'&&name!=='pledge'&&name!=='edit_pledge')setNotice(result.message);setPlan(null);setRepair(null);await refresh();if(result.verified===false){setError(result.message);setNotice('');return false}return true;
     }catch(e){
       if(e instanceof ApiFailure&&e.status<500&&e.status!==429)pending.current=null;
       setError((e as Error).message);await refresh();return false;
@@ -145,7 +151,13 @@ function App(){
   function submitForm(e:React.FormEvent<HTMLFormElement>,name:string,shape:(f:FormData)=>CommandBody){
     e.preventDefault();void command(name,shape(new FormData(e.currentTarget)));
   }
-  useEffect(()=>{if(!enabled)return;const timer=setInterval(()=>{if(document.visibilityState==='visible'&&!busy)void refresh()},30000);return()=>clearInterval(timer)},[enabled,actor,token,busy,campaign]);
+  useEffect(()=>{
+    if(!enabled||busy)return;
+    const check=()=>{if(document.visibilityState==='visible')void refresh()};
+    const timer=setInterval(check,data?.member.role==='SHELTER'?15000:30000);
+    document.addEventListener('visibilitychange',check);
+    return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check)};
+  },[enabled,actor,token,busy,campaign,data?.member.role]);
   if(!authReady)return <main className="loading-page"><Logo/><p>Getting things ready…</p></main>;
   if(!enabled)return <Auth onAuthenticated={setSession}/>;
   const member=data?.member;
@@ -160,6 +172,7 @@ function App(){
   const intakeCount=data?.pledges.filter(p=>p.status==='PLEDGED').length||0;
   const pickupCount=data?.tasks.filter(t=>t.status==='CLAIMED').length||0;
   const arrivalCount=data?.tasks.filter(t=>t.status==='ARRIVED').length||0;
+  const nextShelterDelivery=role==='SHELTER'&&(['ARRIVED','PICKED_UP','CLAIMED','OPEN'].map(status=>data?.tasks.find(task=>task.status===status)).find(Boolean));
   const coordinatorActions=[
     {label:'Receive donations',detail:'Count goods that arrived at the collection point',target:'Inventory',count:intakeCount},
     {label:'Review deliveries',detail:pickupCount?'Volunteer pickups are waiting for confirmation':'Check assigned volunteers and handovers',target:'Deliveries',count:pickupCount},
@@ -170,7 +183,14 @@ function App(){
   if(data&&(!data.centers.length||!data.shelters.length))coordinatorActions.unshift({label:'Set up your campaign',detail:'Add a collection point and shelter to start',target:'Setup'});
   const announcementCount=data?.unreadAnnouncements??0;
   const inboxCount=(data?.unreadMessages??0)+announcementCount;
-  const taskList=data&&<Deliveries key={campaign} tasks={data.tasks} centers={data.centers} shelters={data.shelters} categories={data.categories} member={data.member} busy={busy} command={command} onChat={openChat} api={api} mapsEnabled={data.mapsEnabled}/>;
+  const deliveryAlert=role==='SHELTER'&&!trackingId?data?.incomingDeliveryAlerts?.find(alert=>!handledDeliveryAlerts.includes(alert.taskId)):undefined;
+  async function handleDeliveryAlert(alert:IncomingDeliveryAlert,track:boolean){
+    if(busy)return;
+    setHandledDeliveryAlerts(current=>[...current,alert.taskId]);
+    if(track){setTrackingId(alert.taskId);setView('Deliveries')}
+    if(!await command('read_delivery_alert',{id:alert.taskId}))setHandledDeliveryAlerts(current=>current.filter(id=>id!==alert.taskId));
+  }
+  const taskList=data&&<Deliveries key={campaign} tasks={data.tasks} centers={data.centers} shelters={data.shelters} categories={data.categories} member={data.member} busy={busy} command={command} onChat={openChat} api={api} mapsEnabled={data.mapsEnabled} trackingId={trackingId} onTrackingOpened={setTrackingId} onTrackingClosed={()=>setTrackingId(null)}/>;
   const RequirementList=()=> <div className="table-wrap"><table><thead><tr><th>Shelter</th><th>Item</th><th>Priority</th><th>Need</th><th>Reserved</th><th>Unallocated</th><th>Status</th></tr></thead><tbody>{data!.requirements.map(r=><tr key={r.id}><td data-label="Shelter">{shelterName(r.shelterId)}</td><td data-label="Item">{itemName(r.sku)}</td><td data-label="Priority"><Badge value={r.priority}/></td><td data-label="Remaining need">{r.need}</td><td data-label="Committed">{r.committed}</td><td data-label="Unallocated">{r.allocatable}</td><td data-label="Status">{r.overcommit?<span className="danger-text">{r.overcommit} excess</span>:r.need===0?'Fulfilled':'Active'}</td></tr>)}</tbody></table>{!data!.requirements.length&&<Empty>No requests.</Empty>}</div>;
   const pledgeList=data&&<DonationCards pledges={data.pledges} categories={data.categories} centers={data.centers} onChat={openChat}/>;
   const StockTable=()=> <div className="table-wrap"><table><thead><tr><th>Center / SKU</th><th>Received</th><th>Available</th><th>Reserved</th><th>In transit</th><th>Delivered</th></tr></thead><tbody>{data!.stock.map(s=><tr key={s.id}><td data-label="Collection point"><strong>{centerName(s.centerId)}</strong><div className="subtle">{itemName(s.sku)}</div></td><td data-label="Received">{s.received}</td><td data-label="Available" className="emphasis">{s.available}</td><td data-label="Reserved">{s.reserved}</td><td data-label="In transit">{s.inTransit}</td><td data-label="Delivered">{s.delivered}</td></tr>)}</tbody></table></div>;
@@ -212,7 +232,7 @@ function App(){
           {member?.role==='DONOR'&&view==='Post'&&<PostDonation key={campaign+postDraft.key} data={data} busy={busy} api={api} command={command} seed={postDraft.seed} editing={postDraft.editing} onDone={()=>setView('My donations')}/>}
 
           {role==='SHELTER'&&view==='Overview'&&<RoleHome title={arrivalCount?'A delivery is waiting':'Manage shelter supplies'} detail={arrivalCount?'Open the delivery to verify the handover and confirm the count.':'Request goods, review deliveries or update your handover location.'} actions={[
-            {label:'View deliveries',detail:'Incoming goods and receipt history',target:'Deliveries',count:arrivalCount},
+            {label:nextShelterDelivery?'Track incoming delivery':'View deliveries',detail:nextShelterDelivery?'Open the current delivery and see its next milestone':'Incoming goods and receipt history',target:'Deliveries',count:arrivalCount,run:nextShelterDelivery?()=>{setTrackingId(nextShelterDelivery.id);setView('Deliveries')}:undefined},
             {label:'Request supplies',detail:'Submit a need or update quantities',target:'Requests'},
             {label:'Shelter location',detail:'Propose or correct the public handover pin',target:'Locations'},
           ]} navigate={setView}/>}
@@ -240,6 +260,8 @@ function App(){
         <footer>WinterAid · A warmer winter, together · {isLive?'Live campaign':'Practice campaign'}</footer>
       </main>
     </div>
+    {operationFeedback&&<div className="operation-toast" role="status"><span className="operation-tick" aria-hidden="true">✓</span><strong>{operationFeedback}</strong><button type="button" className="icon-button" aria-label="Dismiss confirmation" onClick={()=>setOperationFeedback('')}>×</button></div>}
+    {deliveryAlert&&<IncomingDeliveryDialog alert={deliveryAlert} item={itemName(deliveryAlert.sku)} center={centerName(deliveryAlert.centerId)} onTrack={()=>void handleDeliveryAlert(deliveryAlert,true)} onDismiss={()=>void handleDeliveryAlert(deliveryAlert,false)} busy={busy}/>}
     <nav className="mobile-nav" aria-label="Main navigation">{tabs.map(t=><button key={t} className={view===t?'selected':''} aria-current={view===t?'page':undefined} onClick={()=>{setView(t);window.scrollTo({top:0,behavior:'smooth'})}}><span className="mobile-nav-icon"><NavIcon name={t}/>{t==='Messages'&&inboxCount>0&&<b>{inboxCount}</b>}</span><span>{screenLabels[t]}</span></button>)}</nav>
   </div>
 }

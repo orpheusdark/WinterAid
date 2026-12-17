@@ -169,6 +169,15 @@ class Service:
         if role=='DONOR':pledges=[p for p in pledges if p['donorSub']==actor];reqs=[];tasks=[];stock=[]
         elif role=='SHELTER':reqs=[r for r in reqs if r['shelterId']==m.get('shelterId')];tasks=[t for t in tasks if t['shelterId']==m.get('shelterId')];pledges=[];stock=[]
         elif role=='VOLUNTEER':tasks=[t for t in tasks if t['status']=='OPEN' or t.get('volunteerSub')==actor];pledges=[];stock=[];reqs=[]
+        incoming_alerts=[]
+        if role == 'SHELTER':
+            incoming_alerts = [
+                {'taskId': task['id'], 'sku': task['sku'], 'quantity': task['quantity'],
+                 'centerId': task['centerId'], 'status': task['status']}
+                for task in sorted(tasks, key=lambda item: (item.get('trackingStartedAt', 0), item['id']), reverse=True)
+                if task.get('trackingStartedAt') and task['status'] not in {'COMPLETED', 'CANCELLED'}
+                and f"DELIVERY_ALERT_READ#{actor}#{task['id']}" not in rows
+            ]
         pledge_views=[]
         for p in pledges:
             tracking=[{'id':t['id'],'status':t['status'],'quantity':next(part['quantity'] for part in t.get('donations',[]) if part['pledgeId']==p['id']),'shelterName':rows.get('SHELTER#'+t['shelterId'],{}).get('name','Shelter'),'volunteerName':rows.get('MEMBER#'+str(t.get('volunteerSub')),{}).get('displayName'),'history':t.get('history',[]),'handoverVerifiedAt':t.get('handoverVerifiedAt')} for t in all_tasks if any(part['pledgeId']==p['id'] for part in t.get('donations',[]))]
@@ -195,6 +204,7 @@ class Service:
             listings.append(public)
         profile={**m,'photoUrl':self.photos.url(m['photoKey']) if self.photos and m.get('photoKey') else None,'stats':stats}
         return {'member':m,'profile':profile,'campaign':rows['META'],'stock':stock,
+            'incomingDeliveryAlerts':incoming_alerts[:20],
             'requirements':[{**r,'need':need(r),'allocatable':unallocated(r),'overcommit':overcommit(r)} for r in reqs],
             'globalRequirements':public_requirements,'categories':categories(rows),'pledges':pledge_views,'tasks':[self.task_view(rows,t,m) for t in tasks],'listings':sorted(listings,key=lambda p:p.get('createdAt') or 0,reverse=True),'rewards':rewards,
             'centers':values(rows,'CENTER#'),'shelters':values(rows,'SHELTER#'),'routes':values(rows,'ROUTE#') if role=='COORDINATOR' else [],
@@ -372,6 +382,11 @@ class Service:
             request.update(status='RESOLVED' if approved else 'REJECTED',reviewedBy=actor,reviewedAt=int(time.time()*1000))
             changes['SUPPORT#'+request['id']]=request
             return changes,{'message':'Profile request reviewed'}
+        if action == 'read_delivery_alert':
+            require(m, 'SHELTER')
+            task = get(rows, 'TASK#' + str(b.get('id')))
+            guard(m.get('shelterId') == task['shelterId'] and task.get('trackingStartedAt'), 404, 'NOT_FOUND', 'Delivery alert not found')
+            return {f"DELIVERY_ALERT_READ#{actor}#{task['id']}": {'readAt': int(time.time()*1000)}}, {'message': 'Delivery alert read'}
         if action=='read_announcement':
             announcement_id=b.get('id')
             guard(isinstance(announcement_id,str) and any(a['id']==announcement_id for a in self.visible_announcements(rows,m)),404,'NOT_FOUND','Announcement not found')
@@ -514,7 +529,7 @@ class Service:
                     contributions=reserve_donations(rows,changes,s,chunk,live)
                     if live:chunk=sum(part['quantity'] for part in contributions)
                     q-=chunk
-                    changes["TASK#"+tid]={**a,"id":tid,"quantity":chunk,"status":"OPEN","volunteerSub":None,'donations':contributions,'verificationRequired':live,'createdAt':int(time.time()*1000),'history':[{'action':'allocated','status':'OPEN','timestamp':int(time.time()*1000),'actorName':m['displayName']}]}
+                    changes["TASK#"+tid]={**a,"id":tid,"quantity":chunk,"status":"OPEN","volunteerSub":None,'donations':contributions,'verificationRequired':live,'trackingStartedAt':int(time.time()*1000),'createdAt':int(time.time()*1000),'history':[{'action':'allocated','status':'OPEN','timestamp':int(time.time()*1000),'actorName':m['displayName']}]}
             changes["PLAN#"+identity]={"id":identity,"snapshot":plan,"status":"APPROVED"}
             return changes,{"id":identity,"message":"Allocation approved atomically"}
         if action in {"claim","release","pickup","arrive","confirm","expire","verify_handover","reset_handover"}:
