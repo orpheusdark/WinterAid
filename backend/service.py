@@ -114,20 +114,30 @@ class Service:
         return bool(sender) and (os.environ.get("SES_PRODUCTION_ACCESS")=="true" or member.get("email")==sender)
     def account(self,actor):
         member=get(self.store.snapshot(),"MEMBER#"+actor)
-        return {key:member.get(key) for key in ("sub","role","displayName","active","shelterId","email","emailNotifications")}
+        return {**{key:member.get(key) for key in ("sub","role","displayName","active","shelterId","email","emailNotifications")},"mapsEnabled":self.maps is not None}
+    def visible_announcements(self,rows,member):
+        actor=member['sub']
+        visible=[]
+        for announcement in values(rows,'ANNOUNCEMENT#'):
+            if member['role']!='COORDINATOR' and announcement['audience'] not in {'ALL',member['role']}:continue
+            addressed=announcement['audience'] in {'ALL',member['role']} and announcement.get('senderSub')!=actor
+            unread=addressed and f"ANNOUNCEMENT_READ#{actor}#{announcement['id']}" not in rows
+            visible.append({**announcement,'unread':unread})
+        return sorted(visible,key=lambda item:(item['createdAt'],item['id']),reverse=True)
+
     def messages(self,actor):
         rows=self.store.snapshot();member=self.member(rows,actor)
         contacts=[{k:m.get(k) for k in ("sub","displayName","role")} for m in values(rows,"MEMBER#") if m.get("active") and m["sub"]!=actor and m["sub"]!="winteraid-recovery-worker" and (member["role"]=="COORDINATOR" or m["role"]=="COORDINATOR")]
         allowed_peers={p["sub"] for p in contacts}
         messages=sorted((m for m in values(rows,"MESSAGE#") if (m["recipientSub"]==actor and m["senderSub"] in allowed_peers) or (m["senderSub"]==actor and m["recipientSub"] in allowed_peers)),key=lambda m:(m["createdAt"],m["id"]))[-100:]
-        announcements=sorted((a for a in values(rows,'ANNOUNCEMENT#') if member['role']=='COORDINATOR' or a['audience'] in {'ALL',member['role']}),key=lambda a:a['createdAt'])[-30:]
+        announcements=self.visible_announcements(rows,member)
         rooms=team_rooms(rows,actor)
         for room in rooms:
             chat=[msg for msg in values(rows,'CHAT#') if msg['roomKey']==room['key']]
             marker=rows.get('READ#'+actor+'#'+room['key'],{}).get('revision',0)
             room.update(unread=sum(msg['senderSub']!=actor and msg['sequence']>marker for msg in chat),lastMessage=max(chat,key=lambda msg:msg['sequence'])['text'] if chat else '',lastSequence=max((msg['sequence'] for msg in chat),default=0))
         rooms.sort(key=lambda r:(-r['lastSequence'],r['title']))
-        return {"contacts":contacts,"messages":messages,"rooms":rooms,"announcements":announcements,"canAnnounce":member['role']=='COORDINATOR'}
+        return {"contacts":contacts,"messages":messages,"rooms":rooms,"announcements":sorted(announcements,key=lambda a:not a['unread'])[:30],"unreadAnnouncements":sum(a['unread'] for a in announcements),"canAnnounce":member['role']=='COORDINATOR'}
     def chat(self,actor,kind,entity_id,before=None):
         rows=self.store.snapshot();self.member(rows,actor);key=kind+':'+entity_id
         room=next((r for r in team_rooms(rows,actor) if r['key']==key),None)
@@ -193,6 +203,7 @@ class Service:
             'pendingMembers':[{k:p.get(k) for k in ('sub','displayName','role','email','emailVerified','preferredShelterId')} for p in values(rows,'MEMBER#') if not p.get('active')] if role=='COORDINATOR' else [],
             'supportRequests':[p for p in values(rows,'SUPPORT#') if role=='COORDINATOR' or p['memberSub']==actor],
             'notices':sorted((n for n in values(rows,'NOTICE#') if n['recipientSub']==actor),key=lambda n:n['createdAt'],reverse=True)[:30],
+            'unreadAnnouncements':sum(a['unread'] for a in self.visible_announcements(rows,m)),
             'unreadMessages':sum(1 for msg in values(rows,'MESSAGE#') if msg['recipientSub']==actor and not msg.get('readAt') and rows.get('MEMBER#'+msg['senderSub'],{}).get('active') and (role=='COORDINATOR' or rows.get('MEMBER#'+msg['senderSub'],{}).get('role')=='COORDINATOR'))+sum(1 for room in team_rooms(rows,actor) for msg in values(rows,'CHAT#') if msg['roomKey']==room['key'] and msg['senderSub']!=actor and msg['sequence']>rows.get('READ#'+actor+'#'+room['key'],{}).get('revision',0)),
             'emailEnabled':self.email_enabled(m),'photosEnabled':self.photos is not None,'mapsEnabled':self.maps is not None,'smsEnabled':False}
     def preview_data(self,rows):
@@ -361,9 +372,13 @@ class Service:
             request.update(status='RESOLVED' if approved else 'REJECTED',reviewedBy=actor,reviewedAt=int(time.time()*1000))
             changes['SUPPORT#'+request['id']]=request
             return changes,{'message':'Profile request reviewed'}
+        if action=='read_announcement':
+            announcement_id=b.get('id')
+            guard(isinstance(announcement_id,str) and any(a['id']==announcement_id for a in self.visible_announcements(rows,m)),404,'NOT_FOUND','Announcement not found')
+            return {f'ANNOUNCEMENT_READ#{actor}#{announcement_id}':{'readAt':int(time.time()*1000)}},{'message':'Announcement marked as read'}
         if action=='announcement':
             require(m,'COORDINATOR');audience=b.get('audience');guard(audience in {'ALL','DONOR','VOLUNTEER','SHELTER'})
-            announcement={'id':identity,'audience':audience,'text':text_field(b.get('text'),'Update',1,2000),'senderName':m['displayName'],'createdAt':int(time.time()*1000)}
+            announcement={'id':identity,'audience':audience,'text':text_field(b.get('text'),'Update',1,2000),'senderName':m['displayName'],'senderSub':actor,'createdAt':int(time.time()*1000)}
             return {'ANNOUNCEMENT#'+identity:announcement},{'message':'Campaign update posted'}
         if action=="campaign_settings":
             require(m,"COORDINATOR");meta=copy.deepcopy(rows["META"])

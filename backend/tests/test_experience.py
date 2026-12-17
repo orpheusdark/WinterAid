@@ -169,8 +169,11 @@ class ExperienceTests(unittest.TestCase):
         self.assertEqual(volunteer['role'],'VOLUNTEER');self.assertEqual(volunteer['badge'],'First delivery');self.assertEqual(volunteer['rank'],1)
         self.assertTrue(volunteer['optedIn']);self.assertEqual(donor['points'],6)
         self.assertTrue(all(row['role']=='DONOR' for row in donor['leaderboards']['DONOR']))
-        self.assertTrue(all(row['role']=='VOLUNTEER' for row in donor['leaderboards']['VOLUNTEER']))
-        self.assertTrue(any(row['points']==0 and row['rank'] is None for row in donor['leaderboards']['VOLUNTEER']))
+        self.assertEqual(set(donor['leaderboards']),{'DONOR'})
+        self.assertEqual(set(volunteer['leaderboards']),{'VOLUNTEER'})
+        self.assertEqual(set(self.service.overview('demo-coordinator')['rewards']['leaderboards']),{'DONOR','VOLUNTEER'})
+        self.assertEqual(self.service.overview('demo-shelter-x')['rewards']['leaderboards'],{})
+        self.assertTrue(any(row['points']==0 and row['rank'] is None for row in volunteer['leaderboards']['VOLUNTEER']))
         self.cmd('leaderboard_preferences',{'enabled':False},'demo-volunteer-one')
         hidden=self.service.overview('demo-volunteer-one')['rewards']
         self.assertEqual(hidden['points'],16);self.assertFalse(hidden['optedIn']);self.assertIsNone(hidden['rank'])

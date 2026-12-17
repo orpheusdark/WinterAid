@@ -49,9 +49,11 @@ const donorRow={rank:1,name:'Actual C.',points:3,donations:1,contributions:1,com
 const rewards={role:'DONOR',eligible:true,campaignPoints:3,campaignVolunteerPoints:13,points:3,badge:'First warmth',nextBadge:{name:'Warmth builder',points:25},awards:[{id:'receipt',kind:'DONATION',title:'Actual donation',quantity:3,points:3,taskId:'delivery-one',pledgeId:'actual-post',shelterName:'Checked shelter'}],completedDonations:1,completedDeliveries:0,deliveredUnits:3,optedIn:true,rank:1,leaderboard:[donorRow],leaderboards:{DONOR:[donorRow],VOLUNTEER:[]},policies:{DONOR:'One point per confirmed unit.',VOLUNTEER:'Ten points per confirmed delivery plus one per unit.'},policy:'One point per confirmed unit.'};
 const profilePoints=renderToStaticMarkup(React.createElement(Rewards,{data:rewards,busy:false,command:props.command}));
 assert(profilePoints.includes('Warmth points')&&profilePoints.includes('Show my leaderboard entry')&&profilePoints.includes('Your contribution history'));
-assert(profilePoints.includes('Donors')&&profilePoints.includes('Volunteers'));
+assert(profilePoints.includes('Donor leaderboard')&&!profilePoints.includes('Leaderboard role'));
+const coordinatorBoard=renderToStaticMarkup(React.createElement(Rewards,{data:{...rewards,role:'COORDINATOR',eligible:false},busy:false,command:props.command}));
+assert(coordinatorBoard.includes('Donors')&&coordinatorBoard.includes('Volunteers'));
 const volunteerPoints=renderToStaticMarkup(React.createElement(Rewards,{data:{...rewards,role:'VOLUNTEER',points:13,completedDeliveries:1,badge:'First delivery'},busy:false,command:props.command}));
-assert(volunteerPoints.includes('Helping points')&&volunteerPoints.includes('Confirmed deliveries'));
+assert(volunteerPoints.includes('Helping points')&&volunteerPoints.includes('Volunteer leaderboard')&&!volunteerPoints.includes('Leaderboard role'));
 assert(!renderToStaticMarkup(React.createElement(Rewards,{data:{...rewards,role:'COORDINATOR',eligible:false},busy:false,command:props.command})).includes('Show my leaderboard entry'));
 const maps=renderToStaticMarkup(React.createElement(AwsMapView,{api:props.api,places:[]}));
 assert(maps.includes('No checked map pins yet')&&maps.includes('Amazon Location Service'));

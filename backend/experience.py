@@ -41,8 +41,10 @@ def reward_data(rows,actor):
             if amount<=0:continue
             awards['DONOR'].setdefault(part['donorSub'],[]).append({'id':task['id']+':'+pledge['id'],'kind':'DONATION','taskId':task['id'],'pledgeId':pledge['id'],'title':pledge.get('title','Donation'),'quantity':amount,'points':amount,'confirmedAt':task.get('completedAt'),'shelterName':shelter})
     def badge_for(role,points):return next(name for threshold,name in reversed(VOLUNTEER_BADGES if role=='VOLUNTEER' else BADGES) if points>=threshold)
+    viewer_role=people.get(actor,{}).get('role')
+    visible_roles=('DONOR','VOLUNTEER') if viewer_role=='COORDINATOR' else (viewer_role,) if viewer_role in awards else ()
     boards={}
-    for role in ('DONOR','VOLUNTEER'):
+    for role in visible_roles:
         board=[]
         for sub,member in people.items():
             # Everyone in the role participates by default; explicit privacy
@@ -60,11 +62,11 @@ def reward_data(rows,actor):
                 row['rank']=rank
             else:row['rank']=None
         boards[role]=board
-    role=people.get(actor,{}).get('role');eligible=role in awards
+    role=viewer_role;eligible=role in awards
     own=awards.get(role,{}).get(actor,[]);points=sum(a['points'] for a in own)
     thresholds=VOLUNTEER_BADGES if role=='VOLUNTEER' else BADGES
     upcoming=next(({'points':threshold,'name':name} for threshold,name in thresholds if threshold>points),None)
-    selected=boards.get(role,boards['DONOR'])
+    selected=boards.get(role,[])
     donor_policy='One point per accepted unit whose receipt is confirmed by the shelter.'
     volunteer_policy='Ten points per shelter-confirmed delivery, plus one point per confirmed unit carried.'
-    return {'role':role,'eligible':eligible,'campaignPoints':sum(a['points'] for entries in awards['DONOR'].values() for a in entries),'campaignVolunteerPoints':sum(a['points'] for entries in awards['VOLUNTEER'].values() for a in entries),'points':points,'badge':badge_for(role,points),'nextBadge':upcoming,'awards':list(reversed(own)),'completedDonations':len({a.get('pledgeId',a['taskId']) for a in own}),'completedDeliveries':len(own) if role=='VOLUNTEER' else 0,'deliveredUnits':sum(a['quantity'] for a in own),'optedIn':eligible and people[actor].get('leaderboardOptIn',True) is not False,'rank':next((r['rank'] for r in selected if r['isYou']),None),'leaderboard':selected[:50],'leaderboards':{key:value[:50] for key,value in boards.items()},'policies':{'DONOR':donor_policy,'VOLUNTEER':volunteer_policy},'policy':(volunteer_policy if role=='VOLUNTEER' else donor_policy)+' Posting, claims and arrival earn no points. Points have no cash value.'}
+    return {'role':role,'eligible':eligible,'points':points,'badge':badge_for(role,points),'nextBadge':upcoming,'awards':list(reversed(own)),'completedDonations':len({a.get('pledgeId',a['taskId']) for a in own}),'completedDeliveries':len(own) if role=='VOLUNTEER' else 0,'deliveredUnits':sum(a['quantity'] for a in own),'optedIn':eligible and people[actor].get('leaderboardOptIn',True) is not False,'rank':next((r['rank'] for r in selected if r['isYou']),None),'leaderboard':selected[:50],'leaderboards':{key:value[:50] for key,value in boards.items()},'policies':{r:volunteer_policy if r=='VOLUNTEER' else donor_policy for r in visible_roles},'policy':(volunteer_policy if role=='VOLUNTEER' else donor_policy)+' Posting, claims and arrival earn no points. Points have no cash value.'}

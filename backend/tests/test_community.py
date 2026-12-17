@@ -66,3 +66,18 @@ class CommunityTests(unittest.TestCase):
         outbox=[v for k,v in self.store.snapshot().items() if k.startswith('OUTBOX#')]
         self.assertEqual(len(outbox),1)
         self.assertNotIn('text',outbox[0])
+
+    def test_announcement_unread_is_audience_specific_and_per_member(self):
+        self.command('coordinator','announcement',{'audience':'VOLUNTEER','text':'Pickup window changed'})
+        inbox=self.svc.messages('demo-volunteer-one');announcement=inbox['announcements'][0]
+        self.assertTrue(announcement['unread'])
+        self.assertEqual(self.svc.overview('demo-volunteer-one')['unreadAnnouncements'],1)
+        self.assertEqual(self.svc.overview('demo-donor')['unreadAnnouncements'],0)
+        self.assertEqual(self.svc.overview('demo-coordinator')['unreadAnnouncements'],0)
+        with self.assertRaises(ApiError):self.command('donor','read_announcement',{'id':announcement['id']})
+        self.command('volunteer-one','read_announcement',{'id':announcement['id']})
+        self.assertEqual(self.svc.messages('demo-volunteer-one')['unreadAnnouncements'],0)
+        self.assertEqual(self.svc.messages('demo-volunteer-two')['unreadAnnouncements'],1)
+        self.command('coordinator','announcement',{'audience':'ALL','text':'Campaign handover schedule'},key='announcement-all-test')
+        for role in ('donor','shelter-x','volunteer-one'):
+            self.assertEqual(self.svc.overview('demo-'+role)['unreadAnnouncements'],1)

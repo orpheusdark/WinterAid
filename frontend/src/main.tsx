@@ -1,6 +1,8 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './styles.css';
+import './appearance.css';
+import {ThemeControl,useLaunchScreen} from './Appearance';
 import {Auth} from './Authentication';
 import {Logo,NavIcon} from './Brand';
 import {Donations,DonationCards,PostDonation} from './Donations';
@@ -18,13 +20,13 @@ import {CampaignSetup} from './CampaignSetup';
 import {clearSession,restoreSession,renewSession,cognito} from './auth';
 import type {Session} from './auth';
 
-type Member = {sub:string;role:'COORDINATOR'|'DONOR'|'SHELTER'|'VOLUNTEER';displayName:string;active?:boolean;email?:string;emailNotifications?:boolean;shelterId?:string;preferredShelterId?:string};
+type Member = {sub:string;role:'COORDINATOR'|'DONOR'|'SHELTER'|'VOLUNTEER';displayName:string;active?:boolean;email?:string;emailNotifications?:boolean;shelterId?:string;preferredShelterId?:string;mapsEnabled?:boolean};
 type Stock = {id:string;centerId:string;sku:string;received:number;available:number;reserved:number;inTransit:number;delivered:number;lostOrDamaged:number};
 type Requirement = {id:string;shelterId:string;sku:string;target:number;priority:string;received:number;externalReceived:number;committed:number;need:number;allocatable:number;overcommit:number};
 type Location = {id:string;name:string;address?:string;verified:boolean;latitudeE6?:number;longitudeE6?:number;coordinatesVerified?:boolean};
 type RoadRoute = {centerId:string;shelterId:string;distanceM:number;source:string};
 type Event = {action:string;actor:string;timestamp:number;summary:string;revision:number};
-type Overview = {mapsEnabled:boolean;listings:Listing[];rewards:RewardsData;profile:Member&{photoUrl?:string;phoneNumber?:string;stats:{donatedItemsDelivered:number;completedDeliveries:number;badge:string}};categories:Category[];globalRequirements:Need[];notices:Notice[];supportRequests:SupportRequest[];photosEnabled:boolean;member:Member;campaign:{revision:number;mode:string;name?:string;radiusM:number;claimTtlSec:number};stock:Stock[];requirements:Requirement[];pledges:Pledge[];tasks:Task[];centers:Location[];shelters:Location[];events:Event[];pendingMembers:Member[];shelterMembers:Member[];routes:RoadRoute[];unreadMessages:number;emailEnabled:boolean};
+type Overview = {mapsEnabled:boolean;listings:Listing[];rewards:RewardsData;profile:Member&{photoUrl?:string;phoneNumber?:string;stats:{donatedItemsDelivered:number;completedDeliveries:number;badge:string}};categories:Category[];globalRequirements:Need[];notices:Notice[];supportRequests:SupportRequest[];photosEnabled:boolean;member:Member;campaign:{revision:number;mode:string;name?:string;radiusM:number;claimTtlSec:number};stock:Stock[];requirements:Requirement[];pledges:Pledge[];tasks:Task[];centers:Location[];shelters:Location[];events:Event[];pendingMembers:Member[];shelterMembers:Member[];routes:RoadRoute[];unreadMessages:number;unreadAnnouncements?:number;emailEnabled:boolean};
 type Allocation = {stockId:string;requirementId:string;centerId:string;shelterId:string;sku:string;quantity:number;distanceM:number};
 type Result = {allocated:number;unmet:number;unitMeters:number;allocations:Allocation[]};
 type Plan = {revision:number;digest:string;routeSource:string;baseline:Result;optimized:Result};
@@ -55,13 +57,15 @@ function App(){
   const [actor,setActor]=useState('demo-coordinator');
   const [session,setSession]=useState<Session|null>(null);
   const [authReady,setAuthReady]=useState(local);
-  useEffect(()=>{if(authReady)document.getElementById('app-launch')?.remove()},[authReady]);
+  useLaunchScreen(authReady);
   const [account,setAccount]=useState<Member|null>(null);
   const token=session?.accessToken||'';
   const [data,setData]=useState<Overview|null>(null);
   const [plan,setPlan]=useState<Plan|null>(null);
   const [repair,setRepair]=useState<Repair|null>(null);
   const [view,setView]=useState('Overview');
+  const [announcementFocus,setAnnouncementFocus]=useState(false);
+  useEffect(()=>{if(view!=='Messages')setAnnouncementFocus(false)},[view]);
   useEffect(()=>{window.scrollTo({top:0});},[view]);
   const [postDraft,setPostDraft]=useState<{seed?:Partial<Pledge>;editing:boolean;key:string}>({editing:false,key:'initial'});
   const [chatTarget,setChatTarget]=useState<ChatTarget|undefined>();
@@ -164,20 +168,24 @@ function App(){
   ];
   if(!intakeCount&&pickupCount)coordinatorActions.unshift(coordinatorActions.splice(1,1)[0]);
   if(data&&(!data.centers.length||!data.shelters.length))coordinatorActions.unshift({label:'Set up your campaign',detail:'Add a collection point and shelter to start',target:'Setup'});
+  const announcementCount=data?.unreadAnnouncements??0;
+  const inboxCount=(data?.unreadMessages??0)+announcementCount;
   const taskList=data&&<Deliveries key={campaign} tasks={data.tasks} centers={data.centers} shelters={data.shelters} categories={data.categories} member={data.member} busy={busy} command={command} onChat={openChat} api={api} mapsEnabled={data.mapsEnabled}/>;
   const RequirementList=()=> <div className="table-wrap"><table><thead><tr><th>Shelter</th><th>Item</th><th>Priority</th><th>Need</th><th>Reserved</th><th>Unallocated</th><th>Status</th></tr></thead><tbody>{data!.requirements.map(r=><tr key={r.id}><td data-label="Shelter">{shelterName(r.shelterId)}</td><td data-label="Item">{itemName(r.sku)}</td><td data-label="Priority"><Badge value={r.priority}/></td><td data-label="Remaining need">{r.need}</td><td data-label="Committed">{r.committed}</td><td data-label="Unallocated">{r.allocatable}</td><td data-label="Status">{r.overcommit?<span className="danger-text">{r.overcommit} excess</span>:r.need===0?'Fulfilled':'Active'}</td></tr>)}</tbody></table>{!data!.requirements.length&&<Empty>No requests.</Empty>}</div>;
   const pledgeList=data&&<DonationCards pledges={data.pledges} categories={data.categories} centers={data.centers} onChat={openChat}/>;
   const StockTable=()=> <div className="table-wrap"><table><thead><tr><th>Center / SKU</th><th>Received</th><th>Available</th><th>Reserved</th><th>In transit</th><th>Delivered</th></tr></thead><tbody>{data!.stock.map(s=><tr key={s.id}><td data-label="Collection point"><strong>{centerName(s.centerId)}</strong><div className="subtle">{itemName(s.sku)}</div></td><td data-label="Received">{s.received}</td><td data-label="Available" className="emphasis">{s.available}</td><td data-label="Reserved">{s.reserved}</td><td data-label="In transit">{s.inTransit}</td><td data-label="Delivered">{s.delivered}</td></tr>)}</tbody></table></div>;
   return <div className="app">
-    <aside><Logo/><div className="workspace"><small>Campaign</small><strong>{data?.campaign.name||'Winter relief'}</strong><span>{isLive?'Live campaign':data?'Practice data':'Choose a campaign'}</span></div><nav aria-label="Main navigation">{tabs.map(t=><button key={t} className={view===t?'selected':''} aria-current={view===t?'page':undefined} onClick={()=>{setView(t);window.scrollTo({top:0,behavior:'smooth'})}}><NavIcon name={t}/><span>{screenLabels[t]}</span>{t==='Messages'&&!!data?.unreadMessages&&<b className="nav-count">{data.unreadMessages}</b>}</button>)}</nav><div className="sidebar-footer"><div className="avatar">{(member?.displayName||'W').slice(0,1)}</div><div><strong>{member?.displayName||'WinterAid'}</strong><small>{member?label(member.role):'Loading'}</small></div></div></aside>
+    <aside><Logo/><div className="workspace"><small>Campaign</small><strong>{data?.campaign.name||'Winter relief'}</strong><span>{isLive?'Live campaign':data?'Practice data':'Choose a campaign'}</span></div><nav aria-label="Main navigation">{tabs.map(t=><button key={t} className={view===t?'selected':''} aria-current={view===t?'page':undefined} onClick={()=>{setView(t);window.scrollTo({top:0,behavior:'smooth'})}}><NavIcon name={t}/><span>{screenLabels[t]}</span>{t==='Messages'&&inboxCount>0&&<b className="nav-count">{inboxCount}</b>}</button>)}</nav><div className="sidebar-footer"><div className="avatar">{(member?.displayName||'W').slice(0,1)}</div><div><strong>{member?.displayName||'WinterAid'}</strong><small>{member?label(member.role):'Loading'}</small></div></div></aside>
     <div className="main">
       <header><div><span className="mobile-header-logo"><Logo/></span><strong className="desktop-wordmark">WinterAid</strong><span className="header-divider">/</span><span>{screenLabels[view]||view}</span></div><div className="header-actions">{local?<label className="role-switch"><span>Demo role</span><select aria-label="Demo role" disabled={busy} value={actor} onChange={e=>setActor(e.target.value)}>{roles.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>:null}<button className="refresh" aria-label="Refresh data" disabled={load||busy} onClick={refresh}>↻</button></div></header>
       <main className="content">
         <div className="campaign-switcher"><label>Current campaign<select value={campaign} disabled={busy||load} onChange={e=>selectCampaign(e.target.value)}>{(directory?.campaigns||[{id:campaign,name:data?.campaign.name||'Loading campaign…'}]).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><button className="secondary" disabled={busy} onClick={()=>{setView('Campaigns');void loadDirectory().catch(e=>setError(e.message))}}>Browse campaigns</button></div>
+        {announcementCount>0&&view!=='Messages'&&<button className="announcement-alert" type="button" onClick={()=>{setAnnouncementFocus(true);setView('Messages')}}><span aria-hidden="true">✦</span><strong>{announcementCount} unread campaign {announcementCount===1?'announcement':'announcements'}</strong><span>View updates ›</span></button>}
+        <div key={view} className="screen-motion">
         {view!=='Discover'&&!(role==='DONOR'&&view==='Overview')&&<div className="page-heading"><h1>{view==='Overview'?(role==='VOLUNTEER'?'Deliveries':role==='SHELTER'?'Shelter home':role==='COORDINATOR'?'Campaign home':'WinterAid'):screenLabels[view]||view}</h1></div>}
         {error&&<div className="alert" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}>×</button></div>}
         {notice&&<div className="notice" role="status">{notice}<button aria-label="Dismiss notification" onClick={()=>setNotice('')}>×</button></div>}
-        {view==='Campaigns'?<Campaigns directory={directory} selected={campaign} busy={busy} api={api} onJoined={joinedCampaign} onSelect={selectCampaign} reload={loadDirectory}/>:!data?<div className="panel">{account?.active===false?<><h2>Membership review pending</h2><p>A coordinator for this campaign must approve your {account.role.toLowerCase()} membership. You can browse and participate in other campaigns while you wait.</p><button className="secondary" disabled={load} onClick={refresh}>Check approval status</button>{account.role==='SHELTER'&&<ShelterLocationSetup api={api} command={command} busy={busy} pending/>}</>:<Empty>{load?'Loading campaign…':'Choose a campaign to join or refresh to try again.'}</Empty>}</div>:<>
+        {view==='Campaigns'?<Campaigns directory={directory} selected={campaign} busy={busy} api={api} onJoined={joinedCampaign} onSelect={selectCampaign} reload={loadDirectory}/>:!data?<div className="panel">{account?.active===false?<><h2>Membership review pending</h2><p>A coordinator for this campaign must approve your {account.role.toLowerCase()} membership. You can browse and participate in other campaigns while you wait.</p><button className="secondary" disabled={load} onClick={refresh}>Check approval status</button>{account.role==='SHELTER'&&<ShelterLocationSetup api={api} command={command} busy={busy} mapsEnabled={account.mapsEnabled===true} pending/>}</>:<Empty>{load?'Loading campaign…':'Choose a campaign to join or refresh to try again.'}</Empty>}</div>:<>
           {view==='Overview'&&member?.role!=='DONOR'&&data.notices.some(n=>n.kind==='DELIVERY_UPDATE')&&<details className="panel delivery-update-fold"><summary>Recent delivery updates</summary><div className="delivery-updates">{data.notices.filter(n=>n.kind==='DELIVERY_UPDATE').slice(0,5).map(n=><article key={n.id}><p>{n.text}</p><small>{new Date(n.createdAt).toLocaleString()}</small></article>)}</div></details>}
           {member?.role==='COORDINATOR'&&<>
             {view==='Overview'&&<>
@@ -200,7 +208,7 @@ function App(){
             <span className="role-action-icon"><NavIcon name="My donations"/></span><span className="role-action-text"><strong>{data.pledges.some(p=>p.status==='PLEDGED')?'Donation drop-off pending':'Your donation is on the way'}</strong><small>Open Donations for the collection point and current status</small></span><span aria-hidden="true">›</span>
           </button>}
           {(view==='Discover'||member?.role==='DONOR'&&view==='Overview')&&<Marketplace listings={data.listings} needs={data.globalRequirements} categories={data.categories} centers={data.centers} canDonate={member?.role==='DONOR'} onDonate={sku=>startPost(sku?{sku}:undefined)} onQuestion={askAbout}/>}
-          {member?.role==='DONOR'&&view==='My donations'&&<Donations key={campaign} data={data} api={api} busy={busy} command={command} onChat={openChat} onEdit={p=>startPost(p,true)} onAgain={p=>startPost(p)} onPost={()=>startPost()} onImpact={()=>setView('Profile')}/>}
+          {member?.role==='DONOR'&&view==='My donations'&&<Donations key={campaign} data={data} api={api} mapsEnabled={data.mapsEnabled} busy={busy} command={command} onChat={openChat} onEdit={p=>startPost(p,true)} onAgain={p=>startPost(p)} onPost={()=>startPost()} onImpact={()=>setView('Profile')}/>}
           {member?.role==='DONOR'&&view==='Post'&&<PostDonation key={campaign+postDraft.key} data={data} busy={busy} api={api} command={command} seed={postDraft.seed} editing={postDraft.editing} onDone={()=>setView('My donations')}/>}
 
           {role==='SHELTER'&&view==='Overview'&&<RoleHome title={arrivalCount?'A delivery is waiting':'Manage shelter supplies'} detail={arrivalCount?'Open the delivery to verify the handover and confirm the count.':'Request goods, review deliveries or update your handover location.'} actions={[
@@ -208,16 +216,17 @@ function App(){
             {label:'Request supplies',detail:'Submit a need or update quantities',target:'Requests'},
             {label:'Shelter location',detail:'Propose or correct the public handover pin',target:'Locations'},
           ]} navigate={setView}/>}
-          {role==='SHELTER'&&view==='Locations'&&<ShelterLocationSetup key={campaign} api={api} command={command} busy={busy}/>}
+          {role==='SHELTER'&&view==='Locations'&&<ShelterLocationSetup key={campaign} api={api} command={command} busy={busy} mapsEnabled={data.mapsEnabled}/>}
           {role==='SHELTER'&&view==='Requests'&&<><Section title="Request winter supplies">{!assignedShelter&&<Empty>Ask a coordinator to link your account to your real shelter in Campaign setup. Your account has been retained.</Empty>}<form className="form-grid" onSubmit={e=>submitForm(e,'requirement',f=>({sku:String(f.get('sku')),priority:String(f.get('priority')),qty:Number(f.get('qty'))}))}><label>Item<select name="sku">{data.categories.filter(c=>c.active).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label>Priority<select name="priority"><option>NORMAL</option><option>HIGH</option><option>CRITICAL</option></select></label><label>Quantity<input type="number" name="qty" min="1" placeholder="Actual quantity" required/></label><button className="primary" disabled={busy||!assignedShelter}>Submit request</button></form></Section><Section title="Outstanding requirements"><RequirementList/>{data.requirements.filter(r=>r.need>0).map(r=><form key={r.id} className="inline-form" onSubmit={e=>submitForm(e,'external',f=>({id:r.id,qty:Number(f.get('qty'))}))}><strong>Record supplies received elsewhere · {itemName(r.sku)}</strong><label>Quantity<input type="number" name="qty" min="1" max={r.need} required/></label><button className="secondary" disabled={busy}>Record receipt</button></form>)}</Section></>}
           {member?.role==='SHELTER'&&view==='Deliveries'&&<>{taskList}</>}
           {member?.role==='VOLUNTEER'&&view==='Overview'&&<>{taskList}</>}
           {view==='Setup'&&member?.role==='COORDINATOR'&&<CampaignSetup data={data} busy={busy} command={command} api={api}/>}
-          {view==='Messages'&&<Messages sessionKey={campaign+':'+(token||actor)} sub={data.member.sub} api={api} command={command} busy={busy} initialTarget={chatTarget} questionListingId={questionListingId} preferCoordinator={preferCoordinator} onUnread={count=>setData(current=>current&&current.unreadMessages!==count?{...current,unreadMessages:count}:current)}/>}
+          {view==='Messages'&&<Messages sessionKey={campaign+':'+(token||actor)} sub={data.member.sub} api={api} command={command} busy={busy} initialTarget={chatTarget} questionListingId={questionListingId} preferCoordinator={preferCoordinator} openAnnouncements={announcementFocus} onUnread={count=>setData(current=>current&&current.unreadMessages!==count?{...current,unreadMessages:count}:current)}/>}
           {view==='Support'&&<><Section title="Delivery help" detail="If goods or quantities do not match a task, contact your coordinator before confirming the handover."><button className="secondary" onClick={openSupportChat}>{member?.role==='COORDINATOR'?'Open handover conversations':'Message your coordinator'}</button></Section><Support key={campaign} profile={data.profile} requests={data.supportRequests} photosEnabled={data.photosEnabled} token={token} api={api} command={command} busy={busy}/></>}
             {role==='COORDINATOR'&&view==='Members'&&<Section title="Membership requests" detail="Check identity and contact ownership. Review shelter location proposals in Campaign setup → Maps, then approve membership here.">{!data.pendingMembers?.length?<Empty>No memberships waiting for review.</Empty>:data.pendingMembers.map(p=><form className="member-request" key={p.sub} onSubmit={e=>submitForm(e,'approve_member',f=>({sub:p.sub,shelterId:String(f.get('shelterId')||''),identityChecked:f.get('identityChecked')==='on',contactChecked:f.get('contactChecked')==='on'}))}><div><strong>{p.displayName}</strong><p>{p.email}</p><Badge value={p.role}/></div>{p.role==='SHELTER'&&<label>Verified shelter<select name="shelterId" defaultValue={p.preferredShelterId||''} required><option value="">Choose a verified shelter</option>{data.shelters.filter(s=>s.verified).map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label>}<label className="checkbox-label"><input type="checkbox" name="identityChecked" required/>Identity checked privately</label><label className="checkbox-label"><input type="checkbox" name="contactChecked" required/>Contact ownership checked</label><button className="primary" disabled={busy}>Approve membership</button></form>)}</Section>}
           {view==='Profile'&&<>
             <Profile key={campaign} profile={data.profile} requests={data.supportRequests} photosEnabled={data.photosEnabled} token={token} api={api} command={command} busy={busy}/>
+            <Section title="Appearance"><ThemeControl/></Section>
             <Rewards key={campaign+data.member.role} data={data.rewards} busy={busy} command={command}/>
             <Section title="Email notifications" detail="Receive opt-in message and confirmed-delivery notifications. Private message contents stay inside WinterAid."><div className="preference-row"><div><strong>Campaign activity emails</strong><p>{data.emailEnabled?'Choose whether WinterAid emails you about campaign activity.':'Email notifications are awaiting AWS SES production access. In-app messages work now.'}</p></div><button className={'toggle '+(member?.emailNotifications?'on':'')} role="switch" aria-label="Campaign activity email notifications" aria-checked={!!member?.emailNotifications} disabled={busy||!data.emailEnabled} onClick={()=>command('preferences',{emailNotifications:!member?.emailNotifications})}><span/></button></div></Section>
 
@@ -227,10 +236,11 @@ function App(){
             {!local&&<button className="secondary full" onClick={signOut}>Sign out of WinterAid</button>}
           </>}
         </>}
+        </div>
         <footer>WinterAid · A warmer winter, together · {isLive?'Live campaign':'Practice campaign'}</footer>
       </main>
     </div>
-    <nav className="mobile-nav" aria-label="Main navigation">{tabs.map(t=><button key={t} className={view===t?'selected':''} aria-current={view===t?'page':undefined} onClick={()=>{setView(t);window.scrollTo({top:0,behavior:'smooth'})}}><span className="mobile-nav-icon"><NavIcon name={t}/>{t==='Messages'&&!!data?.unreadMessages&&<b>{data.unreadMessages}</b>}</span><span>{screenLabels[t]}</span></button>)}</nav>
+    <nav className="mobile-nav" aria-label="Main navigation">{tabs.map(t=><button key={t} className={view===t?'selected':''} aria-current={view===t?'page':undefined} onClick={()=>{setView(t);window.scrollTo({top:0,behavior:'smooth'})}}><span className="mobile-nav-icon"><NavIcon name={t}/>{t==='Messages'&&inboxCount>0&&<b>{inboxCount}</b>}</span><span>{screenLabels[t]}</span></button>)}</nav>
   </div>
 }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);

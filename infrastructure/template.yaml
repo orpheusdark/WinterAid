@@ -9,6 +9,10 @@ Parameters:
   CampaignId:
     Type: String
     Default: winter-demo
+  EnableMaps:
+    Type: String
+    AllowedValues: ['true','false']
+    Default: 'false'
   EnableRecovery:
     Type: String
     AllowedValues: ['true','false']
@@ -23,6 +27,7 @@ Parameters:
     Default: 'false'
     Description: Enable only after SES confirms production access in this region
 Conditions:
+  MapsEnabled: !Equals [!Ref EnableMaps, 'true']
   RecoveryEnabled: !Equals [!Ref EnableRecovery, 'true']
   EmailConfigured: !Not [!Equals [!Ref NotificationSender, '']]
   ProductionEmail: !And [!Not [!Equals [!Ref NotificationSender, '']], !Equals [!Ref SesProductionAccess, 'true']]
@@ -49,7 +54,8 @@ Resources:
       Restrictions:
         AllowActions: ['geo-maps:*']
         AllowResources: [!Sub 'arn:${AWS::Partition}:geo-maps:${AWS::Region}::provider/default']
-        AllowReferers: [!Sub '${AllowedOrigin}/*']
+        AllowReferers:
+          - !If [MapsEnabled, !Sub '${AllowedOrigin}/*', 'https://maps-disabled.invalid/']
   DonationPhotos:
     Type: AWS::S3::Bucket
     Properties:
@@ -233,7 +239,7 @@ Resources:
       Environment:
         Variables:
           PHOTO_BUCKET: !Ref DonationPhotos
-          MAP_KEY_NAME: !Ref BrowserMapKey
+          MAP_KEY_NAME: !If [MapsEnabled, !Ref BrowserMapKey, '']
       Policies:
         - Statement:
             - Effect: Allow

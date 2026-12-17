@@ -1,3 +1,4 @@
+import {ThemeControl} from './Appearance';
 import {useState} from 'react';
 import type React from 'react';
 import {Logo} from './Brand';
@@ -62,7 +63,7 @@ export function Auth({onAuthenticated}:{onAuthenticated:(session:Session)=>void}
       </form>
       {step==='confirm'&&<button className="text-button" disabled={busy} onClick={resend}>Resend verification code</button>}
       {step!=='login'&&step!=='signup'&&<button className="text-button" disabled={busy} onClick={()=>go('login')}>Back to sign in</button>}
-      <p className="auth-note">Record only genuine supplies and requirements. Physical collection and receipt must be confirmed by the people making each handover.</p>
+      <ThemeControl/><p className="auth-note">Record only genuine supplies and requirements. Physical collection and receipt must be confirmed by the people making each handover.</p>
     </div><footer>WinterAid · A warmer winter, together.</footer></section>
   </main>
 }
