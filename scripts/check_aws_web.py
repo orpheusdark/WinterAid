@@ -36,6 +36,23 @@ def main():
     with urllib.request.urlopen(request, timeout=30) as response:
         assert response.headers.get('access-control-allow-origin') == args.origin
         assert json.load(response)['data']['member']['role'] == 'COORDINATOR'
+    catalog_url=outputs['ApiBaseUrl']+'/v1/campaigns'
+    request=urllib.request.Request(catalog_url,method='OPTIONS',headers={'Origin':args.origin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'authorization,content-type,idempotency-key'})
+    with urllib.request.urlopen(request,timeout=30) as response:assert response.headers.get('access-control-allow-origin')==args.origin
+    request=urllib.request.Request(catalog_url,headers={'Authorization':'Bearer '+token,'Origin':args.origin})
+    with urllib.request.urlopen(request,timeout=30) as response:
+        catalog=json.load(response)['data'];assert catalog['canCreate']
+        assert any(c['id']==outputs['Campaign'] and c['role']=='COORDINATOR' for c in catalog['campaigns'])
+    donor='demo-donor@winteraid.example'
+    donor_token=session.client('cognito-idp').initiate_auth(ClientId=outputs['ClientId'],AuthFlow='USER_PASSWORD_AUTH',AuthParameters={'USERNAME':donor,'PASSWORD':passwords[donor]})['AuthenticationResult']['AccessToken']
+    request=urllib.request.Request(catalog_url,headers={'Authorization':'Bearer '+donor_token})
+    with urllib.request.urlopen(request,timeout=30) as response:assert not json.load(response)['data']['canCreate']
+    for url,body,expected in [(catalog_url,{'name':'Permission check'},403),(outputs['ApiBaseUrl']+'/v1/campaigns/not-a-real-campaign/overview',None,404)]:
+        headers={'Authorization':'Bearer '+donor_token,'Content-Type':'application/json','Idempotency-Key':'readonly-permission-check'}
+        request=urllib.request.Request(url,data=json.dumps(body).encode() if body else None,headers=headers)
+        try:urllib.request.urlopen(request,timeout=30)
+        except urllib.error.HTTPError as exc:assert exc.code==expected
+        else:raise AssertionError('Protected/unknown campaign unexpectedly allowed')
     try:
         urllib.request.urlopen(base + '/overview', timeout=30)
     except urllib.error.HTTPError as exc:
@@ -44,7 +61,7 @@ def main():
         raise AssertionError('Anonymous request unexpectedly allowed')
     with urllib.request.urlopen(args.origin, timeout=30) as response:
         assert 'WinterAid' in response.read().decode()
-    print('PASS: hosted frontend, GET/POST browser preflights, authenticated CORS and anonymous rejection')
+    print('PASS: hosted frontend, GET/POST browser preflights, authenticated CORS, campaign directory, coordinator-only creation and anonymous rejection')
 
 
 if __name__ == '__main__':

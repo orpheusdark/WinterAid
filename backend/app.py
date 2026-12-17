@@ -1,14 +1,15 @@
 """HTTP API Lambda: no local demo actor bypass in AWS."""
-import json,os
+import json,os,re
 from storage import DynamoStore,Conflict
 from service import Service,ApiError,canonical,guard
 from photos import S3Photos
 from identity import CognitoIdentity
+from campaigns import Campaigns,DynamoCampaignRepository
 
 def dispatch(service,actor,method,path,headers,body):
     if method=="GET" and path=="/health": return 200,{"ok":True,"service":"WinterAid"}
     guard(bool(actor),401,"UNAUTHENTICATED","Sign in")
-    prefix="/v1/campaigns/"+os.environ.get("CAMPAIGN_ID","winter-demo")
+    prefix="/v1/campaigns/"+getattr(service.store,"campaign_id",os.environ.get("CAMPAIGN_ID","winter-demo"))
     guard(path.startswith(prefix+"/"),404,"NOT_FOUND","Unknown campaign")
     route=path[len(prefix):]
     if method=="GET" and route=="/account": return 200,{"ok":True,"data":service.account(actor)}
@@ -41,9 +42,29 @@ def handler(event,context):
     try:
         if path=="/health" and method=="GET":status,payload=200,{"ok":True,"service":"WinterAid"}
         else:
-            photos=S3Photos(os.environ["PHOTO_BUCKET"],os.environ["CAMPAIGN_ID"]) if os.environ.get("PHOTO_BUCKET") else None
+            guard(bool(actor),401,'UNAUTHENTICATED','Sign in')
+            root=os.environ['CAMPAIGN_ID'];repo=DynamoCampaignRepository(os.environ['TABLE_NAME'],root)
             identity=CognitoIdentity(headers.get('authorization','').removeprefix('Bearer ').removeprefix('bearer '))
-            status,payload=invoke(Service(DynamoStore(os.environ["TABLE_NAME"],os.environ["CAMPAIGN_ID"]),photos,identity),actor,method,path,headers,body)
+            directory=Campaigns(repo,identity)
+            if path=='/v1/campaigns':
+                if method=='GET':result=directory.listing(actor)
+                elif method=='POST':result=directory.create(actor,headers.get('idempotency-key'),body)
+                else:raise ApiError(404,'NOT_FOUND','Unknown endpoint')
+                status,payload=200,{'ok':True,'data':result}
+            else:
+                match=re.fullmatch(r'/v1/campaigns/([a-z0-9][a-z0-9-]{0,63})/(.+)',path)
+                guard(match,404,'NOT_FOUND','Unknown campaign')
+                campaign_id=match.group(1)
+                guard(repo.meta(campaign_id),404,'NOT_FOUND','Campaign not found')
+                if match.group(2)=='join' and method=='POST':
+                    status,payload=200,{'ok':True,'data':directory.join(actor,campaign_id,headers.get('idempotency-key'),body)}
+                else:
+                    photos=S3Photos(os.environ['PHOTO_BUCKET'],campaign_id) if os.environ.get('PHOTO_BUCKET') else None
+                    status,payload=invoke(Service(repo.store(campaign_id),photos,identity),actor,method,path,headers,body)
+    except ApiError as e:
+        status,payload=e.status,{'ok':False,'error':{'code':e.code,'message':e.message}}
+    except Conflict:
+        status,payload=409,{'ok':False,'error':{'code':'CONFLICT','message':'Campaign changed; refresh and retry'}}
     except Exception as e:
         print(json.dumps({"event":"request_failed","type":type(e).__name__,"requestId":getattr(context,"aws_request_id","unknown")}))
         status,payload=500,{"ok":False,"error":{"code":"INTERNAL","message":"Request failed; retry safely"}}

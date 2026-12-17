@@ -5,7 +5,7 @@ class Conflict(Exception): pass
 
 class MemoryStore:
     def __init__(self, initial):
-        self._items=copy.deepcopy(initial); self._lock=threading.Lock()
+        self.campaign_id=initial["META"].get("campaignId","winter-demo"); self._items=copy.deepcopy(initial); self._lock=threading.Lock()
     def snapshot(self):
         with self._lock: return copy.deepcopy(self._items)
     def commit(self, revision, updates):
@@ -19,7 +19,7 @@ class DynamoStore:
         import boto3
         from boto3.dynamodb.types import TypeSerializer, TypeDeserializer
         self.ddb=boto3.client("dynamodb"); self.table=table_name
-        self.pk="CAMPAIGN#"+campaign_id
+        self.campaign_id=campaign_id; self.pk="CAMPAIGN#"+campaign_id
         self.ser=TypeSerializer(); self.des=TypeDeserializer()
     def _encode(self, k, v):
         return {key:self.ser.serialize(value) for key,value in {**v,"PK":self.pk,"SK":k}.items()}

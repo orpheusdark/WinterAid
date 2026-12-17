@@ -52,8 +52,8 @@ def reserve_donations(rows,changes,stock,quantity,strict):
         if take:
             p['reservedQty']=int(p.get('reservedQty',0))+take;donation_ok(p);changes[key]=p
             contributions.append({'pledgeId':p['id'],'donorSub':p['donorSub'],'quantity':take});remaining-=take
-        if not remaining:break
-    guard(not strict or not remaining,409,'DONATION_LEDGER_MISSING','Received stock needs a recorded donor intake before allocation')
+        if not remaining or (strict and len(contributions)==10):break
+    guard(not strict or not remaining or len(contributions)==10,409,'DONATION_LEDGER_MISSING','Received stock needs a recorded donor intake before allocation')
     return contributions
 
 def release_donations(rows,changes,task,quantity):
@@ -261,7 +261,7 @@ class Service:
             message={"id":identity,"senderSub":actor,"senderName":m["displayName"],"recipientSub":recipient["sub"],"text":text.strip(),"createdAt":int(time.time()*1000),"readAt":None}
             changes["MESSAGE#"+identity]=message
             if self.email_enabled(recipient) and recipient.get("emailNotifications") and recipient.get("emailVerified") and recipient.get("email"):
-                changes["OUTBOX#"+identity]={"id":identity,"recipientEmail":recipient["email"],"status":"PENDING","kind":"NEW_MESSAGE","createdAt":message["createdAt"]}
+                changes["OUTBOX#"+identity]={"id":identity,"recipientSub":recipient["sub"],"recipientEmail":recipient["email"],"status":"PENDING","kind":"NEW_MESSAGE","createdAt":message["createdAt"]}
             return changes,{"message":"Message sent","id":identity}
         if action=="read_messages":
             sender=str(b.get("senderSub"))
@@ -344,8 +344,11 @@ class Service:
                 s["available"]-=q;s["reserved"]+=q;r["committed"]+=q;inventory_ok(s)
                 changes.update({sk:s,rk:r})
                 while q:
-                    chunk=min(q,40);q-=chunk;tid=uuid.uuid4().hex[:12]
-                    contributions=reserve_donations(rows,changes,s,chunk,rows['META'].get('mode')=='LIVE')
+                    chunk=min(q,40);tid=uuid.uuid4().hex[:12]
+                    live=rows['META'].get('mode')=='LIVE'
+                    contributions=reserve_donations(rows,changes,s,chunk,live)
+                    if live:chunk=sum(part['quantity'] for part in contributions)
+                    q-=chunk
                     changes["TASK#"+tid]={**a,"id":tid,"quantity":chunk,"status":"OPEN","volunteerSub":None,'donations':contributions}
             changes["PLAN#"+identity]={"id":identity,"snapshot":plan,"status":"APPROVED"}
             return changes,{"id":identity,"message":"Allocation approved atomically"}
@@ -380,7 +383,29 @@ class Service:
                         changes['NOTICE#'+notice_id]={'id':notice_id,'recipientSub':p['donorSub'],'kind':'DELIVERY_CONFIRMED','pledgeId':p['id'],'taskId':t['id'],'quantity':amount,'text':f'Thank you! {amount} of your donated items reached a shelter and their receipt was confirmed.','createdAt':int(time.time()*1000)}
                         donor=rows.get('MEMBER#'+p['donorSub'],{})
                         if self.email_enabled(donor) and donor.get('emailNotifications') and donor.get('emailVerified'):
-                            changes['OUTBOX#'+notice_id]={'id':notice_id,'recipientEmail':donor['email'],'kind':'DELIVERY_CONFIRMED','quantity':amount,'status':'PENDING','createdAt':int(time.time()*1000)}
+                            changes['OUTBOX#'+notice_id]={'id':notice_id,'recipientSub':donor['sub'],'recipientEmail':donor['email'],'kind':'DELIVERY_CONFIRMED','quantity':amount,'status':'PENDING','createdAt':int(time.time()*1000)}
                     donation_ok(p);changes[key]=p
+            self.delivery_updates(rows,changes,t,action,identity)
             inventory_ok(s);changes["TASK#"+t["id"]]=t; return changes,{"message":t["status"].replace("_"," ").title(),"task":t}
         raise ApiError(404,"NOT_FOUND","Unknown command")
+
+    def delivery_updates(self,rows,changes,task,action,operation):
+        # Updates are written in the same transaction as custody and idempotency.
+        messages={'claim':'A volunteer claimed a delivery.','release':'An uncollected delivery was released for another volunteer.',
+            'pickup':'The coordinator confirmed physical pickup. The delivery is in transit.',
+            'arrive':'The volunteer marked arrival. The shelter still needs to confirm receipt.',
+            'confirm':'The shelter confirmed receipt. The delivery is completed.',
+            'expire':'An expired, uncollected claim is available to volunteers again.'}
+        recipients={m['sub'] for m in values(rows,'MEMBER#') if m.get('active') and m['role']=='COORDINATOR' and m['sub']!='winteraid-recovery-worker'}
+        recipients.update(m['sub'] for m in values(rows,'MEMBER#') if m.get('active') and m['role']=='SHELTER' and m.get('shelterId')==task['shelterId'])
+        volunteer=task.get('volunteerSub') or rows.get('TASK#'+task['id'],{}).get('volunteerSub')
+        if volunteer:recipients.add(volunteer)
+        if action!='confirm':recipients.update(part['donorSub'] for part in task.get('donations',[]))
+        text='Delivery #'+task['id'][:6].upper()+': '+messages[action]
+        for recipient in recipients:
+            member=rows.get('MEMBER#'+recipient,{})
+            if not member.get('active'):continue
+            notice_id='delivery-'+task['id']+'-'+action+'-'+operation+'-'+recipient
+            changes['NOTICE#'+notice_id]={'id':notice_id,'recipientSub':recipient,'kind':'DELIVERY_UPDATE','taskId':task['id'],'text':text,'quantity':task['quantity'],'createdAt':int(time.time()*1000)}
+            if action in {'pickup','arrive','confirm'} and self.email_enabled(member) and member.get('emailVerified') and member.get('emailNotifications'):
+                changes['OUTBOX#'+notice_id]={'id':notice_id,'recipientSub':recipient,'recipientEmail':member['email'],'kind':'DELIVERY_UPDATE','text':text,'campaignName':rows['META'].get('name','WinterAid relief campaign'),'status':'PENDING','createdAt':int(time.time()*1000)}

@@ -158,6 +158,9 @@ Resources:
     Properties:
       CodeUri: ../backend/
       Handler: notifications.handler
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
       Policies:
         - Statement:
             - Effect: Allow
@@ -166,6 +169,9 @@ Resources:
             - Effect: Allow
               Action: [dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,dynamodb:ListStreams]
               Resource: !GetAtt OperationsTable.StreamArn
+            - Effect: Allow
+              Action: cognito-idp:AdminGetUser
+              Resource: !GetAtt UserPool.Arn
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotificationSender}
@@ -223,8 +229,22 @@ Resources:
               Resource: !GetAtt OperationsTable.Arn
             - Effect: Allow
               Action: [s3:GetObject,s3:PutObject]
-              Resource: !Sub ${DonationPhotos.Arn}/uploads/${CampaignId}/*
+              Resource: !Sub ${DonationPhotos.Arn}/uploads/*
       Events:
+        CampaignDirectory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/campaigns
+            Method: ANY
+        DirectoryPreflight:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/campaigns
+            Method: OPTIONS
+            Auth:
+              Authorizer: NONE
         CorsPreflight:
           Type: HttpApi
           Properties:

@@ -4,13 +4,13 @@
 
 A winter relief operations platform using global resource matching, transaction-safe inventory and verified handovers. CodeXora / AWS Winter Hacks 2026.
 
-**Current build:** phone-first AWS app with verified signup, private messages, branded email setup and guarded repair of uncollected deliveries. Live API smoke tests passed on 17 December 2026. All supplied data is fictional.
+**Current build:** phone-first AWS app with multiple concurrent campaigns, verified signup, private messages, branded email setup and guarded repair of uncollected deliveries. Live API smoke tests passed on 17 December 2026. The live campaign starts with user-entered data; sample operations have been archived without removing users.
 
-All deployed application capabilities use AWS services. Email notifications use DynamoDB Streams, Lambda and SES, with SQS for exhausted retries. SES production approval is blocked pending additional information requested by AWS Support; Cognito managed email handles signup verification and password recovery meanwhile. Local development tools remain on the developer machine; future deployed features must use AWS as well.
+All deployed application capabilities use AWS services. Email notifications use DynamoDB Streams, Lambda and SES, with SQS for exhausted retries. SES production approval is pending AWS Support review; Cognito managed email handles signup verification and password recovery meanwhile. Local development tools remain on the developer machine; future deployed features must use AWS as well.
 
 **Live app:** https://demo.d1ofopcilxg799.amplifyapp.com/
 
-Sign in with the privately provisioned demo accounts. Scheduled recovery remains disabled; in-transit redirection and real route lookup are not implemented.
+Sign in with your verified WinterAid account. Use Campaigns to join relief drives or create another drive as an administrator. Scheduled recovery remains disabled; in-transit redirection and real route lookup are not implemented.
 
 - [Phone interface, accounts, messaging and email setup](docs/COMMUNITY_SETUP.md)
 - [Start here: local setup and AWS deployment](docs/START_HERE.md)
@@ -29,6 +29,30 @@ npm run dev
 ```
 
 Open http://127.0.0.1:5173. No AWS credentials are required for the fictional local mode. Do not expose the local development server publicly.
+
+## Campaign and delivery workflow
+
+Multiple campaigns can run at the same time. Select a campaign before working; its locations, memberships, categories, inventory, requests, messages and deliveries are separate. A volunteer or shelter needs approval in each campaign. Existing users remain in their original campaign.
+
+```mermaid
+flowchart TD
+ C[Coordinator creates or selects a campaign] --> L[Add checked collection points, shelters and road distances]
+ L --> M[Approve volunteers and shelter representatives for this campaign]
+ M --> D[Donor posts categorized goods, description and optional photos]
+ D --> I[Coordinator counts physical intake and labels donor batches]
+ M --> S[Verified shelter enters remaining needs and priority]
+ I --> A[Coordinator reviews and approves allocation]
+ S --> A
+ A --> V[Volunteer claims a task and confirms carrying capacity]
+ V --> P[Coordinator verifies the exact physical pickup]
+ P --> T[Volunteer transports goods and marks arrival]
+ T --> R[Assigned shelter confirms the exact quantity received]
+ R --> F[Inventory becomes delivered and donor receives appreciation]
+```
+
+A pledge does not add stock. Arrival does not complete a delivery: the shelter must confirm receipt. Donation batches retain their IDs through allocation and physical handovers. If demand changes before pickup, the coordinator reviews a repair plan; goods already in transit retain their custody and need coordinator review.
+
+Delivery status changes create campaign-scoped in-app updates. Opt-in email uses AWS SES and requires production access for general recipients. SMS and external couriers are disabled; deliveries use WinterAid volunteers. Account email verification changes and profile-correction requests are available in Support. An email change updates the Cognito sign-in address; use Support to sync that verified address in any other campaign you joined. A notification worker checks the current verified address and opt-in before sending.
 
 ## Architecture
 
