@@ -1,0 +1,272 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: WinterAid Stage 1 - authenticated relief operation API and DynamoDB
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Exact browser origin, change to Amplify HTTPS URL after deploying the web app
+  CampaignId:
+    Type: String
+    Default: winter-demo
+  EnableRecovery:
+    Type: String
+    AllowedValues: ['true','false']
+    Default: 'false'
+  NotificationSender:
+    Type: String
+    Default: ''
+    Description: SES-verified email identity for branded authentication and opt-in message emails
+  SesProductionAccess:
+    Type: String
+    AllowedValues: ['true','false']
+    Default: 'false'
+    Description: Enable only after SES confirms production access in this region
+Conditions:
+  RecoveryEnabled: !Equals [!Ref EnableRecovery, 'true']
+  EmailConfigured: !Not [!Equals [!Ref NotificationSender, '']]
+  ProductionEmail: !And [!Not [!Equals [!Ref NotificationSender, '']], !Equals [!Ref SesProductionAccess, 'true']]
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 25
+    MemorySize: 256
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref OperationsTable
+        CAMPAIGN_ID: !Ref CampaignId
+        NOTIFICATION_SENDER: !Ref NotificationSender
+        SES_PRODUCTION_ACCESS: !Ref SesProductionAccess
+        WEB_ORIGIN: !Ref AllowedOrigin
+Resources:
+  OperationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-users
+      UsernameAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      AutoVerifiedAttributes: [email]
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate: [email]
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: Your WinterAid verification code
+        EmailMessage: '<h2>Welcome to WinterAid</h2><p>Your verification code is <strong>{####}</strong>.</p><p>Use it to verify your account or complete your password reset. If you did not request this, you can ignore this email.</p>'
+      LambdaConfig:
+        PostConfirmation: !GetAtt OnboardingFunction.Arn
+      EmailConfiguration: !If
+        - ProductionEmail
+        - EmailSendingAccount: DEVELOPER
+          From: !Sub 'WinterAid <${NotificationSender}>'
+          SourceArn: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotificationSender}
+        - EmailSendingAccount: COGNITO_DEFAULT
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+  WebClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: winteraid-web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+  OnboardingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: onboarding.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem,dynamodb:Query,dynamodb:PutItem,dynamodb:UpdateItem,dynamodb:ConditionCheckItem]
+              Resource: !GetAtt OperationsTable.Arn
+  OnboardingPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OnboardingFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt UserPool.Arn
+  NotificationDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Condition: EmailConfigured
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  NotificationFunction:
+    Type: AWS::Serverless::Function
+    Condition: EmailConfigured
+    Properties:
+      CodeUri: ../backend/
+      Handler: notifications.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem,dynamodb:UpdateItem]
+              Resource: !GetAtt OperationsTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,dynamodb:ListStreams]
+              Resource: !GetAtt OperationsTable.StreamArn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotificationSender}
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt NotificationDeadLetterQueue.Arn
+      Events:
+        NewNotification:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt OperationsTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 1
+            MaximumRetryAttempts: 3
+            MaximumRecordAgeInSeconds: 3600
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            DestinationConfig:
+              OnFailure:
+                Type: SQS
+                Destination: !GetAtt NotificationDeadLetterQueue.Arn
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT"],"dynamodb":{"Keys":{"SK":{"S":[{"prefix":"OUTBOX#"}]}},"NewImage":{"status":{"S":["PENDING"]}}}}'
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET,POST,OPTIONS]
+        AllowHeaders: [Authorization,Content-Type,Idempotency-Key]
+        MaxAge: 300
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      Auth:
+        Authorizers:
+          CognitoJwt:
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref WebClient]
+            IdentitySource: '$request.header.Authorization'
+        DefaultAuthorizer: CognitoJwt
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: app.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem,dynamodb:Query,dynamodb:PutItem,dynamodb:UpdateItem,dynamodb:ConditionCheckItem]
+              Resource: !GetAtt OperationsTable.Arn
+      Events:
+        CorsPreflight:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/campaigns/{campaignId}/{proxy+}
+            Method: OPTIONS
+            Auth:
+              Authorizer: NONE
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /health
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        Campaign:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/campaigns/{campaignId}/{proxy+}
+            Method: ANY
+  RecoveryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: recovery.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem,dynamodb:Query,dynamodb:PutItem,dynamodb:UpdateItem,dynamodb:ConditionCheckItem]
+              Resource: !GetAtt OperationsTable.Arn
+      Events:
+        CheckClaims:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            Enabled: !If [RecoveryEnabled, true, false]
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ApiFunction}
+      RetentionInDays: 7
+  OnboardingLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${OnboardingFunction}
+      RetentionInDays: 7
+  NotificationLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: EmailConfigured
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${NotificationFunction}
+      RetentionInDays: 7
+  RecoveryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RecoveryFunction}
+      RetentionInDays: 7
+Outputs:
+  ApiBaseUrl:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolId:
+    Value: !Ref UserPool
+  ClientId:
+    Value: !Ref WebClient
+  TableName:
+    Value: !Ref OperationsTable
+  Region:
+    Value: !Ref AWS::Region
+  Campaign:
+    Value: !Ref CampaignId

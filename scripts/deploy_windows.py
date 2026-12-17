@@ -1,0 +1,82 @@
+"""Deploy existing SAM infrastructure with AWS CLI; SAM installation is optional.
+
+Packages standard-library application code (boto3 is in the Lambda runtime).
+Uses a private deployment bucket and the authenticated WinterAid profile.
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+import boto3
+from botocore.exceptions import ClientError
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--profile', default=os.environ.get('AWS_PROFILE'))
+    parser.add_argument('--region', default='ap-southeast-2')
+    parser.add_argument('--stack', default='winteraid-dev')
+    parser.add_argument('--allowed-origin', help='Explicit HTTPS origin when publishing or changing the frontend')
+    parser.add_argument('--notification-sender', help='A verified SES email identity for branded email')
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    session = boto3.Session(profile_name=args.profile, region_name=args.region)
+    parameters = {'AllowedOrigin': 'http://localhost:5173', 'CampaignId': 'winter-demo', 'EnableRecovery': 'false'}
+    try:
+        existing = session.client('cloudformation').describe_stacks(StackName=args.stack)['Stacks'][0]
+        parameters.update({p['ParameterKey']: p['ParameterValue'] for p in existing['Parameters']})
+    except ClientError as exc:
+        if 'does not exist' not in str(exc): raise
+    if args.allowed_origin: parameters['AllowedOrigin'] = args.allowed_origin
+    if args.notification_sender: parameters['NotificationSender'] = args.notification_sender
+    if parameters.get('NotificationSender'):
+        ses=session.client('sesv2')
+        identity=ses.get_email_identity(EmailIdentity=parameters['NotificationSender'])
+        if not identity.get('VerifiedForSendingStatus'):
+            raise SystemExit('Verify the SES sender email before enabling notification delivery')
+        production=ses.get_account().get('ProductionAccessEnabled',False)
+        parameters['SesProductionAccess']='true' if production else 'false'
+        print('SES delivery mode: '+('production' if production else 'sandbox; only the verified sender can opt in'),flush=True)
+    account = session.client('sts').get_caller_identity()['Account']
+    s3 = session.client('s3')
+    bucket = f'{args.stack}-artifacts-{account}-{args.region}'
+    try:
+        s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=account)
+    except ClientError as exc:
+        if exc.response['Error']['Code'] not in {'404', 'NoSuchBucket', 'NotFound'}: raise
+        config = {'Bucket': bucket}
+        if args.region != 'us-east-1': config['CreateBucketConfiguration'] = {'LocationConstraint': args.region}
+        s3.create_bucket(**config)
+    s3.put_public_access_block(Bucket=bucket, ExpectedBucketOwner=account,
+        PublicAccessBlockConfiguration={k: True for k in ('BlockPublicAcls', 'IgnorePublicAcls', 'BlockPublicPolicy', 'RestrictPublicBuckets')})
+    s3.put_bucket_encryption(Bucket=bucket, ExpectedBucketOwner=account,
+        ServerSideEncryptionConfiguration={'Rules': [{'ApplyServerSideEncryptionByDefault': {'SSEAlgorithm': 'AES256'}}]})
+    aws = shutil.which('aws')
+    if not aws:
+        aws = str(Path(os.environ['LOCALAPPDATA']) / 'Programs/Amazon/AWSCLIV2/aws.exe')
+    artifact = root / 'artifacts' / 'packaged.yaml'
+    artifact.parent.mkdir(exist_ok=True)
+    common = ['--region', args.region]
+    if args.profile: common.extend(['--profile', args.profile])
+    env = dict(os.environ, AWS_PAGER='')
+    # Exclude test files and interpreter caches from Lambda artifacts. Their
+    # timestamps otherwise force code updates on frontend-only deployments.
+    with tempfile.TemporaryDirectory(prefix='winteraid-package-',dir=root/'artifacts') as temporary:
+        staged=Path(temporary)
+        shutil.copytree(root/'backend',staged/'backend',ignore=shutil.ignore_patterns('__pycache__','tests','*.pyc'))
+        (staged/'infrastructure').mkdir()
+        source=staged/'infrastructure/template.yaml'
+        shutil.copyfile(root/'infrastructure/template.yaml',source)
+        subprocess.run([aws, 'cloudformation', 'package', '--template-file', str(source),
+            '--s3-bucket', bucket, '--s3-prefix', 'backend', '--output-template-file', str(artifact), *common], check=True, env=env)
+    subprocess.run([aws, 'cloudformation', 'deploy', '--template-file', str(artifact), '--stack-name', args.stack,
+        '--capabilities', 'CAPABILITY_IAM', '--no-fail-on-empty-changeset', '--parameter-overrides',
+        *[f'{key}={value}' for key, value in parameters.items()], *common], check=True, env=env)
+    print('Backend deployed. Deployment bucket: ' + bucket)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,2 @@
+# boto3 is included in the managed AWS Python runtime; install for local AWS tests/scripts.
+boto3>=1.35,<2
