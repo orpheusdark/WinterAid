@@ -12,6 +12,7 @@ import {Logo,NavIcon} from './Brand';
 import {RequestList,ShelterRequests} from './Requests';
 import type {Requirement} from './Requests';
 import {IntakeQueue} from './Intake';
+import {Modal} from './ItemUI';
 import {IncomingDeliveryDialog} from './DeliveryTracking';
 import type {IncomingDeliveryAlert} from './DeliveryTracking';
 import {RoleHome} from './RoleHome';
@@ -81,6 +82,8 @@ function App(){
   const [view,setView]=useState('Overview');
   const [donationFocus,setDonationFocus]=useState<string>();
   const [trackingId,setTrackingId]=useState<string|null>(null);
+  const [intakeReviewId,setIntakeReviewId]=useState<string>();
+  const promptedIntakes=useRef(new Set<string>());
   const promptedDeliveries=useRef(new Set<string>());
   const deliveryNoticeBaseline=useRef<{scope:string;seen:Set<string>} | null>(null);
   const [handledDeliveryAlerts,setHandledDeliveryAlerts]=useState<string[]>([]);
@@ -163,7 +166,7 @@ function App(){
     finally{if(gen===generation.current)setLoad(false)}
   }
   useEffect(()=>{
-    setData(null);setAccount(null);setPlan(null);setRepair(null);setView('Overview');setError('');setNotice('');setDonationFocus(undefined);setChatTarget(undefined);setQuestionListingId(undefined);pending.current=null;
+    setData(null);setAccount(null);setPlan(null);setRepair(null);setView('Overview');setError('');setNotice('');setIntakeReviewId(undefined);setDonationFocus(undefined);setChatTarget(undefined);setQuestionListingId(undefined);pending.current=null;
     if(enabled)void refresh();else generation.current++;
     return()=>{generation.current++};
   },[actor,selectionKey,campaign]);
@@ -197,10 +200,10 @@ function App(){
   function submitForm(e:React.FormEvent<HTMLFormElement>,name:string,shape:(f:FormData)=>CommandBody){
     e.preventDefault();void command(name,shape(new FormData(e.currentTarget)));
   }
-  const needsFastDeliveryUpdates=!!data&&data.tasks.some(task=>['OPEN','CLAIMED','PICKED_UP','ARRIVED'].includes(task.status)
-    && (data.member.role==='SHELTER'||data.member.role==='COORDINATOR'||task.volunteerSub===data.member.sub));
+  const needsFastDeliveryUpdates=!!data&&(data.member.role==='COORDINATOR'||data.pledges.some(pledge=>data.member.role==='DONOR'&&pledge.status==='PLEDGED'&&pledge.dropOffRequestedAt)||data.tasks.some(task=>['OPEN','CLAIMED','PICKED_UP','ARRIVED'].includes(task.status)
+    && (data.member.role==='SHELTER'||task.volunteerSub===data.member.sub)));
   useEffect(()=>{
-    if(!data||busy||document.visibilityState!=='visible')return;
+    if(!data||busy||intakeReviewId||document.visibilityState!=='visible')return;
     const member=data.member;
     for(const task of data.tasks){
       const assigned=member.role==='VOLUNTEER'&&task.volunteerSub===member.sub;
@@ -218,7 +221,19 @@ function App(){
       setTrackingId(task.id);setView('Deliveries');
       break;
     }
-  },[data,busy,campaign,trackingId]);
+  },[data,busy,campaign,trackingId,intakeReviewId]);
+  const intakeReview=data?.member.role==='COORDINATOR'?data.pledges.find(pledge=>pledge.id===intakeReviewId&&pledge.status==='PLEDGED'&&pledge.dropOffRequestedAt):undefined;
+  useEffect(()=>{
+    if(intakeReviewId&&!intakeReview)setIntakeReviewId(undefined);
+    if(!data||data.member.role!=='COORDINATOR'||busy||trackingId||intakeReviewId||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
+    for(const pledge of data.pledges){
+      if(pledge.status!=='PLEDGED'||!pledge.dropOffRequestedAt)continue;
+      const key=JSON.stringify([campaign,data.member.sub,pledge.id,pledge.dropOffRequestedAt]);
+      if(promptedIntakes.current.has(key))continue;
+      promptedIntakes.current.add(key);
+      setIntakeReviewId(pledge.id);break;
+    }
+  },[data,busy,campaign,trackingId,intakeReviewId,intakeReview]);
   useEffect(()=>{
     if(!data||busy)return;
     const scope=JSON.stringify([campaign,data.member.sub]);
@@ -226,7 +241,7 @@ function App(){
     deliveryNoticeBaseline.current={scope,seen:new Set(data.notices.map(notice=>notice.id))};
     if(previous?.scope!==scope)return;
     const update=data.notices.find(notice=>!previous.seen.has(notice.id)&&
-      (notice.kind==='DELIVERY_CONFIRMED'||(notice.deliveryAction==='confirm'&&data.member.role!=='SHELTER')||
+      (notice.kind==='DELIVERY_CONFIRMED'||notice.kind==='DONATION_INTAKE'||(notice.deliveryAction==='confirm'&&data.member.role!=='SHELTER')||
        (notice.deliveryAction==='decline_pickup'&&data.member.role==='VOLUNTEER'&&notice.text.includes(' Reason: '))));
     if(update)setNotice(update.text);
   },[data,busy,campaign]);
@@ -401,6 +416,7 @@ function App(){
         <footer>WinterAid · {isLive?'Live campaign':data?'Practice campaign':'Campaign workspace'}</footer>
     {operationFeedback&&<div className="operation-toast" role="status"><span className="operation-tick" aria-hidden="true">✓</span><strong>{operationFeedback}</strong><button type="button" className="icon-button" aria-label="Dismiss confirmation" onClick={()=>setOperationFeedback('')}>×</button></div>}
     {deliveryAlert&&<IncomingDeliveryDialog alert={deliveryAlert} item={itemName(deliveryAlert.sku)} center={centerName(deliveryAlert.centerId)} onTrack={()=>void handleDeliveryAlert(deliveryAlert,true)} onDismiss={()=>void handleDeliveryAlert(deliveryAlert,false)} busy={busy}/>}
+    {intakeReview&&!trackingId&&<Modal title="Donation receipt needs review" onClose={()=>setIntakeReviewId(undefined)} layout="drawer"><div className="item-detail-body"><p>The donor checked in at the collection point. Inspect and count the goods before recording the receipt.</p>{error&&<p role="alert" className="alert">{error}</p>}<IntakeQueue key={intakeReview.id} pledges={[intakeReview]} itemName={itemName} centerName={centerName} busy={busy} command={command} onReceived={()=>setIntakeReviewId(undefined)}/><button type="button" className="secondary" onClick={()=>setIntakeReviewId(undefined)}>Review later</button></div></Modal>}
   </AppShell>
 }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);

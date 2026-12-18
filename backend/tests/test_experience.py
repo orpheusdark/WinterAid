@@ -98,6 +98,21 @@ class ExperienceTests(unittest.TestCase):
         self.cmd('pickup',{'id':self.task,'confirmedQty':self.quantity})
         with self.assertRaises(ApiError):self.cmd('decline_pickup',decision)
 
+    def test_donor_check_in_requests_intake_without_adding_inventory(self):
+        center=self.cmd('create_location',{'kind':'CENTER','name':'Collection','address':'Public collection center','checked':True})['id']
+        pledge=self.cmd('pledge',{'centerId':center,'sku':'BLANKET','qty':2},'demo-donor')['id']
+        with self.assertRaises(ApiError):self.cmd('check_in_donation',{'id':pledge},'another-donor')
+        self.cmd('check_in_donation',{'id':pledge},'demo-donor')
+        review=self.service.overview('demo-coordinator')['pledges'][0]
+        self.assertTrue(review['dropOffRequestedAt'])
+        self.assertEqual(review['status'],'PLEDGED')
+        self.assertFalse(self.service.overview('demo-coordinator')['stock'])
+        with self.assertRaises(ApiError):self.cmd('check_in_donation',{'id':pledge},'demo-donor')
+        self.cmd('receive',{'id':pledge,'accepted':0,'rejected':2})
+        donor=self.service.overview('demo-donor')
+        self.assertEqual(donor['pledges'][0]['rejected'],2)
+        self.assertTrue(any(n['kind']=='DONATION_INTAKE' and '2 rejected' in n['text'] for n in donor['notices']))
+
     def test_reset_invalidates_qr_and_preserves_six_digit_fallback(self):
         self.prepare();self.arrive()
         original=self.service.overview('demo-shelter-x')['tasks'][0]['handoverQrToken']

@@ -86,6 +86,10 @@ try{
   await contains('Donation posted');
   await click('.posting-success button','View my donations');
   await contains('Winter blanket '+suffix);
+  await click(`.donation-order-card .order-image[aria-label=${quote('View Winter blanket '+suffix)}]`);
+  await click('dialog button','at the collection point');
+  await contains('Checked in · waiting for the coordinator');
+  await click('dialog [aria-label="Close details"]');
 
   await role('demo-shelter-x','Shelter home');
   await nav('Requests');
@@ -100,15 +104,16 @@ try{
   await click('.request-filters button','Fulfilled');
   await contains('No requests match');
 
-  await role('demo-coordinator','Campaign home');
-  await nav('Intake');
+  await set('select[aria-label="Demo role"]','demo-coordinator');
+  await waitFor(`document.querySelector('dialog[open] h2')?.textContent==='Donation receipt needs review'`);
   await contains('Winter blanket '+suffix);
-  await set('.inline-form input[name="accepted"]','4');
-  await set('.inline-form input[name="rejected"]','1');
-  await click('.inline-form button','Verify receipt');await contains('Accepted and rejected units must total 4 or fewer.');
-  await set('.inline-form input[name="rejected"]','0');
-  await click('.inline-form button','Verify receipt');
+  await set('dialog .inline-form input[name="accepted"]','4');
+  await set('dialog .inline-form input[name="rejected"]','1');
+  await click('dialog .inline-form button','Verify receipt');await contains('Accepted and rejected units must total 4 or fewer.');
+  await set('dialog .inline-form input[name="rejected"]','0');
+  await click('dialog .inline-form button','Verify receipt');
   await contains('Verified 4 items');
+  await nav('Intake');
   await click('summary','Inventory transaction history');
   await contains('Before and after counts');
   await contains('Verified 4 items at collection center');

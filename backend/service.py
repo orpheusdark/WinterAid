@@ -16,7 +16,7 @@ DELIVERY_TRANSITIONS={
     'arrive':('VOLUNTEER','PICKED_UP','ARRIVED'), 'verify_handover':('VOLUNTEER','ARRIVED','ARRIVED'),
     'reset_handover':('COORDINATOR','ARRIVED','ARRIVED'), 'confirm':('SHELTER','ARRIVED','COMPLETED'),
 }
-CAMPAIGN_INTAKE_ACTIONS={'pledge','edit_pledge','requirement','receive','approve'}
+CAMPAIGN_INTAKE_ACTIONS={'pledge','edit_pledge','check_in_donation','requirement','receive','approve'}
 
 class ApiError(Exception):
     def __init__(self,status,code,message):
@@ -599,13 +599,23 @@ class Service:
             pledge_id=previous['id'] if previous else identity
             changes["PLEDGE#"+pledge_id]={"id":pledge_id,"donorSub":actor,"centerId":center["id"],"sku":sku,"pledged":q,"accepted":0,"status":"PLEDGED",'title':title,'description':description,'condition':condition,'photoKeys':keys,'createdAt':previous.get('createdAt',int(time.time()*1000)) if previous else int(time.time()*1000),'listingVisible':visible,'reservedQty':0,'inTransitQty':0,'deliveredQty':0}
             return changes,{"id":pledge_id,"message":"Donation updated" if previous else "Donation posted. Bring the goods to your collection point for inspection."}
+        if action=='check_in_donation':
+            require(m,'DONOR');p=get(rows,'PLEDGE#'+str(b.get('id')))
+            guard(p['donorSub']==actor,403,'FORBIDDEN','You can only check in your own donation')
+            guard(p['status']=='PLEDGED' and not p.get('dropOffRequestedAt'),409,'INVALID_STATE','This donation is already checked in or has been processed')
+            p['dropOffRequestedAt']=int(time.time()*1000)
+            return {'PLEDGE#'+p['id']:p},{'message':'You are checked in. The coordinator can now review your donation.'}
         if action=="receive":
             require(m,"COORDINATOR");p=get(rows,"PLEDGE#"+str(b.get("id")));guard(p["status"]=="PLEDGED",409,"ALREADY_RECEIVED","Pledge has already been received")
             a=qty(b.get("accepted"),0);r=qty(b.get("rejected",0),0);guard(a+r<=p["pledged"],message="Accepted plus rejected exceeds pledge")
             sid=p["centerId"]+"#"+p["sku"];sk="STOCK#"+sid
             s=copy.deepcopy(rows.get(sk,{"id":sid,"centerId":p["centerId"],"sku":p["sku"],"received":0,"available":0,"reserved":0,"inTransit":0,"delivered":0,"lostOrDamaged":0}))
             s["received"]+=a;s["available"]+=a; inventory_ok(s); p.update(accepted=a,rejected=r,unreceived=p["pledged"]-a-r,status="RECEIVED",receivedAt=int(time.time()*1000),reservedQty=0,inTransitQty=0,deliveredQty=0)
-            changes.update({sk:s,"PLEDGE#"+p["id"]:p});return changes,{"message":f"Verified {a} items at collection center"}
+            changes.update({sk:s,"PLEDGE#"+p["id"]:p})
+            notice_id='intake-'+p['id']
+            changes['NOTICE#'+notice_id]={'id':notice_id,'recipientSub':p['donorSub'],'kind':'DONATION_INTAKE','pledgeId':p['id'],'quantity':a,'createdAt':p['receivedAt'],
+                'text':f'Collection receipt for {p.get("title") or "your donation"}: {a} accepted, {r} rejected, {p["unreceived"]} not handed over.'}
+            return changes,{"message":f"Verified {a} items at collection center"}
         if action=="requirement":
             require(m,"SHELTER");guard(m.get("shelterId") and "SHELTER#"+m["shelterId"] in rows,409,"SHELTER_SETUP_REQUIRED","Ask a coordinator to link your account to a verified shelter")
             shelter=get(rows,"SHELTER#"+m["shelterId"]);sku=b.get("sku");priority=b.get("priority")
