@@ -3,7 +3,7 @@ import type {FormEvent} from 'react';
 import {ProgressIndicator} from './Dashboard';
 import type {Category,Command} from './types';
 
-export type Requirement={id:string;shelterId:string;sku:string;target:number;priority:string;received:number;externalReceived:number;committed:number;need:number;allocatable:number;overcommit:number};
+export type Requirement={id:string;shelterId:string;sku:string;target:number;priority:string;received:number;externalReceived:number;committed:number;need:number;allocatable:number;overcommit:number;cancelledAt?:number};
 const priorities={NORMAL:'Normal',HIGH:'High',CRITICAL:'Critical'};
 const priorityName=(priority:string)=>priorities[priority as keyof typeof priorities]??priority;
 
@@ -22,15 +22,11 @@ export function RequestList({requests,itemName,shelterName,command,busy=false}:{
   const [search,setSearch]=useState('');
   const [expanded,setExpanded]=useState<string>();
   const needle=search.trim().toLocaleLowerCase();
-  const visible=requests.filter(item=>(filter==='all'||(filter==='active'?item.need>0:item.need===0))&&(!priority||priority===item.priority)&&
+  const visible=requests.filter(item=>(filter==='all'||(filter==='active'?item.need>0:item.need===0&&!item.cancelledAt))&&(!priority||priority===item.priority)&&
     `${itemName(item.sku)} ${shelterName(item.shelterId)}`.toLocaleLowerCase().includes(needle));
   const selected=visible.find(request=>request.id===expanded&&request.need>0);
-  async function recordReceipt(event:FormEvent<HTMLFormElement>,request:Requirement){
-    event.preventDefault();const form=event.currentTarget;
-    const qty=Number(new FormData(form).get('qty'));
-    if(await command?.('external',{id:request.id,qty})){form.reset();setExpanded(undefined)}
-  }
   function status(request:Requirement){
+    if(request.cancelledAt)return <span className="badge">Cancelled</span>;
     return request.overcommit?<span className="badge badge-critical">{request.overcommit} excess committed</span>:<span className={'badge '+(request.need===0?'badge-normal':'')}>{request.need===0?'Fulfilled':'Active'}</span>;
   }
   return <div className="requests-view">
@@ -41,20 +37,36 @@ export function RequestList({requests,itemName,shelterName,command,busy=false}:{
     </div>
     {!visible.length?<p className="empty">{requests.length?'No requests match these filters.':'There are no supply requests yet.'}</p>:<>
       <div className="request-table"><table><thead><tr><th scope="col">Request</th><th scope="col">Priority</th><th scope="col">Fulfillment</th><th scope="col">Needed</th><th scope="col">Committed</th><th scope="col">Unallocated</th><th scope="col">Status</th>{command&&<th scope="col">Action</th>}</tr></thead><tbody>
-        {visible.map(request=><tr key={request.id}><th scope="row"><strong>{itemName(request.sku)}</strong><small>{shelterName(request.shelterId)}</small></th><td><PriorityBadge priority={request.priority}/></td><td><RequestProgress request={request} name={itemName(request.sku)}/></td><td>{request.need}</td><td>{request.committed}</td><td>{request.allocatable}</td><td>{status(request)}</td>{command&&<td>{request.need>0&&<button className="text-button" type="button" aria-expanded={expanded===request.id} onClick={()=>setExpanded(expanded===request.id?undefined:request.id)}>Record outside receipt</button>}</td>}</tr>)}
+        {visible.map(request=><tr key={request.id}><th scope="row"><strong>{itemName(request.sku)}</strong><small>{shelterName(request.shelterId)}</small></th><td><PriorityBadge priority={request.priority}/></td><td><RequestProgress request={request} name={itemName(request.sku)}/></td><td>{request.need}</td><td>{request.committed}</td><td>{request.allocatable}</td><td>{status(request)}</td>{command&&<td>{request.need>0&&<button className="text-button" type="button" aria-expanded={expanded===request.id} onClick={()=>setExpanded(expanded===request.id?undefined:request.id)}>Manage request</button>}</td>}</tr>)}
       </tbody></table></div>
       <div className="request-cards">{visible.map(request=><details key={request.id} className="request-card"><summary><span><strong>{itemName(request.sku)}</strong><small>{shelterName(request.shelterId)}</small></span><PriorityBadge priority={request.priority}/></summary><div className="request-card-details">
         {status(request)}<RequestProgress request={request} name={itemName(request.sku)}/><dl><div><dt>Needed</dt><dd>{request.need}</dd></div><div><dt>Committed</dt><dd>{request.committed}</dd></div><div><dt>Unallocated</dt><dd>{request.allocatable}</dd></div></dl>
-        {command&&request.need>0&&<button className="text-button" type="button" aria-expanded={expanded===request.id} onClick={()=>setExpanded(expanded===request.id?undefined:request.id)}>Record outside receipt</button>}
-        {selected?.id===request.id&&<ReceiptForm request={request} busy={busy} onSubmit={event=>void recordReceipt(event,request)}/>}
+        {command&&request.need>0&&<button className="text-button" type="button" aria-expanded={expanded===request.id} onClick={()=>setExpanded(expanded===request.id?undefined:request.id)}>Manage request</button>}
+        {selected?.id===request.id&&command&&<RequestActions request={request} busy={busy} command={command} onDone={()=>setExpanded(undefined)}/>}
       </div></details>)}</div>
-      {selected&&<div className="request-table-receipt"><ReceiptForm request={selected} busy={busy} onSubmit={event=>void recordReceipt(event,selected)}/></div>}
+      {selected&&command&&<div className="request-table-receipt"><RequestActions request={selected} busy={busy} command={command} onDone={()=>setExpanded(undefined)}/></div>}
     </>}
   </div>;
 }
 
-function ReceiptForm({request,busy,onSubmit}:{request:Requirement;busy:boolean;onSubmit:(event:FormEvent<HTMLFormElement>)=>void}){
-  return <form className="request-receipt" onSubmit={onSubmit}><label>Units received outside WinterAid<input name="qty" type="number" inputMode="numeric" min="1" max={request.need} required/></label><button className="secondary" disabled={busy}>Record receipt</button></form>;
+function RequestActions({request,busy,command,onDone}:{request:Requirement;busy:boolean;command:Command;onDone:()=>void}){
+  const [action,setAction]=useState('receipt');
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();const fields=new FormData(event.currentTarget);
+    const qty=Number(fields.get('qty'));
+    const ok=action==='receipt'?await command('external',{id:request.id,qty}):action==='update'?
+      await command('update_requirement',{id:request.id,qty,priority:String(fields.get('priority'))}):
+      await command('cancel_requirement',{id:request.id});
+    if(ok)onDone();
+  }
+  return <form className="request-receipt request-actions" onSubmit={submit}>
+    <label>Action<select value={action} onChange={event=>setAction(event.target.value)}><option value="receipt">Record outside receipt</option><option value="update">Update target or priority</option>{request.committed===0&&<option value="cancel">Cancel this request</option>}</select></label>
+    {action==='receipt'?<label>Units received outside WinterAid<input name="qty" type="number" inputMode="numeric" min="1" max={request.need} required/></label>:
+      action==='update'?<><label>Total target<input name="qty" type="number" inputMode="numeric" defaultValue={request.target} min={Math.max(1,request.received+request.externalReceived+request.committed)} max="10000" required/></label>
+        <label>Priority<select name="priority" defaultValue={request.priority}>{Object.entries(priorities).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select></label></>:
+        <p className="field-help">Cancelling stops this request from receiving future allocations. Recorded receipts remain in history.</p>}
+    <button className="secondary" disabled={busy}>{action==='receipt'?'Record receipt':action==='update'?'Save request':'Confirm cancellation'}</button>
+  </form>;
 }
 
 export function ShelterRequests({requests,categories,itemName,shelterName,canRequest,busy,command}:{requests:Requirement[];categories:Category[];itemName:(id:string)=>string;shelterName:(id:string)=>string;canRequest:boolean;busy:boolean;command:Command}){

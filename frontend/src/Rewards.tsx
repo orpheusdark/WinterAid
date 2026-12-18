@@ -8,12 +8,71 @@ function LeaderboardAvatar({name,photoUrl}:{name:string;photoUrl?:string}){
   </span>;
 }
 
-export function Rewards({data,busy,command}:{data:RewardsData;busy:boolean;command:Command}){
- const [selectedBoard,setBoard]=useState<'DONOR'|'VOLUNTEER'>('DONOR');
- const coordinator=data.role==='COORDINATOR';
- const volunteer=data.role==='VOLUNTEER';
- const board=coordinator?selectedBoard:volunteer?'VOLUNTEER':'DONOR';
- const next=data.nextBadge;
- const entries=data.leaderboards[board]??[];
- return <div className="profile-rewards">{data.eligible&&<section className="panel profile-points"><div className="profile-points-top"><div><span className="eyebrow">{volunteer?'HELP THAT REACHED SOMEONE':'YOUR CONFIRMED CONTRIBUTIONS'}</span><h2>{data.badge}</h2><p>{volunteer?'Delivery work earns points when the shelter confirms receipt.':'Your donations earn points when accepted goods reach a shelter.'}</p></div><div className="profile-points-total"><strong>{data.points.toLocaleString()}</strong><span>{volunteer?'Helping points':'Warmth points'}</span></div></div><div className="profile-contribution-stats"><div><strong>{volunteer?data.completedDeliveries:data.completedDonations}</strong><span>{volunteer?'Confirmed deliveries':'Donations with confirmed impact'}</span></div><div><strong>{data.deliveredUnits}</strong><span>{volunteer?'Units helped deliver':'Units confirmed delivered'}</span></div><div><strong>{data.rank?'#'+data.rank:data.optedIn?'Starting out':'Hidden'}</strong><span>{volunteer?'Volunteer leaderboard':'Donor leaderboard'}</span></div></div>{next&&<><p className="next-badge">{next.points-data.points} more points to <strong>{next.name}</strong></p><div className="impact-progress" role="progressbar" aria-label="Next contribution milestone" aria-valuemin={0} aria-valuemax={next.points} aria-valuenow={data.points}><span style={{width:Math.min(100,100*data.points/next.points)+'%'}}/></div></>}<p className="field-help">{data.policy}</p><div className="leaderboard-choice"><div><strong>Show my profile on my role’s leaderboard</strong><p>Donors and volunteers participate automatically. Hide your leaderboard entry while keeping your points and history. Your first name, last initial and profile photo are shown.</p></div><button className={'toggle '+(data.optedIn?'on':'')} role="switch" aria-label="Show my leaderboard entry" aria-checked={data.optedIn} disabled={busy} onClick={()=>command('leaderboard_preferences',{enabled:!data.optedIn})}><span/></button></div></section>}{(data.eligible||coordinator)&&<section className="panel"><div className="panel-head"><div><h2>{coordinator?'Campaign leaderboards':volunteer?'Volunteer leaderboard':'Donor leaderboard'}</h2></div></div>{coordinator&&<div className="section-tabs" role="tablist" aria-label="Leaderboard role"><button role="tab" aria-selected={board==='DONOR'} onClick={()=>setBoard('DONOR')}>Donors</button><button role="tab" aria-selected={board==='VOLUNTEER'} onClick={()=>setBoard('VOLUNTEER')}>Volunteers</button></div>}<p className="field-help">{data.policies[board]} Zero-point members are included as starting participants; rankings begin with confirmed contributions.</p>{!entries.length?<div className="empty"><h3>No visible {board==='DONOR'?'donor':'volunteer'} entries yet.</h3><p>Active members of this role appear here unless they choose to hide their entry in Profile.</p></div>:<ol key={board} className="leaderboard motion-reveal">{entries.map((row,i)=><li className={row.isYou?'is-you':''} key={i}><span className={'rank-medal '+(row.rank?'rank-'+row.rank:'rank-start')}>{row.rank?'#'+row.rank:'—'}</span><LeaderboardAvatar name={row.name} photoUrl={row.photoUrl}/><div><strong>{row.name}{row.isYou?' (you)':''}</strong><small>{row.badge} · {row.contributions} {board==='DONOR'?'donation':'delivery'}{row.contributions===1?'':'s'} confirmed</small></div><b>{row.points}<small>points</small></b></li>)}</ol>}</section>}{data.eligible&&<section className="panel"><div className="panel-head"><div><h2>Your contribution history</h2><p>{volunteer?'Confirmed delivery work and the points it earned.':'A receipt trail for your donation points.'}</p></div></div>{!data.awards.length?<div className="empty"><h3>Your first confirmed contribution starts here.</h3><p>Points appear after the shelter confirms receipt. Posts, claims and arrival alone earn none.</p></div>:<div className="award-history">{data.awards.map(award=><article key={award.id}><span className="award-icon" aria-hidden="true">✦</span><div><strong>{award.title}</strong><p>{award.quantity} units {volunteer?'helped deliver to':'reached'} {award.shelterName}</p><small>{award.confirmedAt?new Date(award.confirmedAt).toLocaleString():'Confirmed delivery receipt'} · #{award.taskId.slice(0,6).toUpperCase()}</small></div><b>+{award.points}</b></article>)}</div>}</section>}</div>
+const pageSize=12;
+const recognized=['DONOR','VOLUNTEER'];
+
+export function Leaderboard({data}:{data:RewardsData}){
+  const [selected,setSelected]=useState<'DONOR'|'VOLUNTEER'>('DONOR');
+  const [search,setSearch]=useState('');
+  const [page,setPage]=useState(0);
+  if(!data.eligible&&data.role!=='COORDINATOR')return null;
+  const board=data.role==='COORDINATOR'?selected:data.role==='VOLUNTEER'?'VOLUNTEER':'DONOR';
+  const entries=(data.leaderboards[board]??[]).filter(row=>row.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const pageCount=Math.max(1,Math.ceil(entries.length/pageSize));
+  const index=Math.min(page,pageCount-1);
+  return <section className="panel community-board">
+    <div className="panel-head"><div><h2>{board==='DONOR'?'Donor leaderboard':'Volunteer leaderboard'}</h2><p>{data.policies[board]}</p></div>
+      {data.eligible&&<div className="board-own"><strong>{data.points.toLocaleString()} points</strong><small>{data.rank!==null?`Rank #${data.rank}`:data.optedIn?'Unranked in this view':'Entry hidden'}</small></div>}
+    </div>
+    <div className="board-controls">{data.role==='COORDINATOR'&&<div className="request-filters" aria-label="Leaderboard role">
+      <button type="button" aria-pressed={board==='DONOR'} onClick={()=>{setSelected('DONOR');setPage(0)}}>Donors</button><button type="button" aria-pressed={board==='VOLUNTEER'} onClick={()=>{setSelected('VOLUNTEER');setPage(0)}}>Volunteers</button>
+    </div>}
+    <label>Search contributors<input type="search" value={search} onChange={event=>{setSearch(event.target.value);setPage(0)}} placeholder="Search visible names"/></label></div>
+    {!entries.length?<p className="empty">{search?'No visible contributors match that name.':'There are no visible entries for this role yet.'}</p>:
+      <ol className="leaderboard motion-reveal" start={index*pageSize+1}>{entries.slice(index*pageSize,(index+1)*pageSize).map((row,rowIndex)=><li className={row.isYou?'is-you':''} key={index*pageSize+rowIndex}>
+        <span className={'rank-medal '+(row.rank?'rank-'+row.rank:'rank-start')}>{row.rank?'#'+row.rank:'—'}</span><LeaderboardAvatar name={row.name} photoUrl={row.photoUrl}/>
+        <div><strong>{row.name}{row.isYou?' (you)':''}</strong><small>{row.badge} · {row.contributions} confirmed</small></div><b>{row.points}<small>points</small></b>
+      </li>)}</ol>}
+      {pageCount>1&&<div className="audit-pagination"><button type="button" className="secondary" disabled={index===0} onClick={()=>setPage(index-1)}>Previous</button><span>Page {index+1} of {pageCount}</span><button type="button" className="secondary" disabled={index+1===pageCount} onClick={()=>setPage(index+1)}>Next</button></div>}
+  </section>;
+}
+
+const activityDate=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'UTC'});
+function ActivityHeatmap({awards}:{awards:RewardsData['awards']}){
+  const dayMs=86400000;
+  const today=Math.floor(Date.now()/dayMs);
+  const start=today-83;
+  const days=new Map<number,number>();
+  for(const award of awards){
+    if(!award.confirmedAt)continue;
+    const day=Math.floor(award.confirmedAt/dayMs);
+    if(day>=start&&day<=today)days.set(day,(days.get(day)??0)+1);
+  }
+  const visible=[...days].sort(([dayA],[dayB])=>dayB-dayA);
+  return <section className="panel contribution-calendar"><div className="panel-head"><div><h2>Verified activity</h2><p>Contribution records in the last 12 weeks, grouped by confirmation date in UTC.</p></div></div>
+    {visible.length>0?<><div className="activity-heatmap" aria-hidden="true">{Array.from({length:84},(_,index)=>{
+      const day=start+index;const count=days.get(day)??0;
+      return <span key={day} title={`${activityDate.format(day*dayMs)} · ${count} confirmed`} data-level={Math.min(3,count)}/>;
+    })}</div><details className="activity-dates"><summary>Confirmed activity by date</summary><ul>{visible.map(([day,count])=><li key={day}>{activityDate.format(day*dayMs)} · {count} {count===1?'record':'records'}</li>)}</ul></details></>:
+      <p className="empty">There are no dated confirmations in the last 12 weeks.</p>}
+  </section>;
+}
+
+export function Rewards({data,busy,command,onLeaderboard}:{data:RewardsData;busy:boolean;command:Command;onLeaderboard?:()=>void}){
+  if(!data.eligible||!recognized.includes(data.role))return null;
+  const volunteer=data.role==='VOLUNTEER';
+  const next=data.nextBadge;
+  return <div className="profile-rewards">
+    <section className="panel profile-points">
+      <div className="profile-points-top"><div><h2>{data.badge}</h2><p>{volunteer?'Delivery work earns points when the shelter confirms receipt.':'Your donations earn points when accepted goods reach a shelter.'}</p></div><div className="profile-points-total"><strong>{data.points.toLocaleString()}</strong><span>{volunteer?'Helping points':'Warmth points'}</span></div></div>
+      <div className="profile-contribution-stats"><div><strong>{volunteer?data.completedDeliveries:data.completedDonations}</strong><span>{volunteer?'Confirmed deliveries':'Donations with confirmed impact'}</span></div><div><strong>{data.deliveredUnits}</strong><span>Units confirmed delivered</span></div><div><strong>{data.rank?'#'+data.rank:data.optedIn?'Unranked':'Hidden'}</strong><span>{volunteer?'Volunteer leaderboard':'Donor leaderboard'}</span></div></div>
+      {next&&<><p className="next-badge">{next.points-data.points} more points to <strong>{next.name}</strong></p><progress className="personal-progress" aria-label="Next contribution milestone" value={data.points} max={next.points}/></>}
+      {onLeaderboard&&<button type="button" className="secondary" onClick={onLeaderboard}>View leaderboard</button>}
+      <div className="leaderboard-choice"><div><strong>Show my profile on my role’s leaderboard</strong><p>Your visible entry includes your first name, last initial and profile photo. You can hide the entry and keep your personal points and history.</p></div><button className={'toggle '+(data.optedIn?'on':'')} role="switch" aria-label="Show my leaderboard entry" aria-checked={data.optedIn} disabled={busy} onClick={()=>command('leaderboard_preferences',{enabled:!data.optedIn})}><span/></button></div>
+    </section>
+    <ActivityHeatmap awards={data.awards}/>
+    <section className="panel"><div className="panel-head"><h2>Your contribution history</h2></div>
+      {!data.awards.length?<p className="empty">Contributions appear here after a shelter confirms receipt.</p>:<div className="award-history">{data.awards.map(award=><article key={award.id}><span className="award-icon" aria-hidden="true">✦</span><div><strong>{award.title}</strong><p>{award.quantity} units {volunteer?'helped deliver to':'reached'} {award.shelterName}</p><small>{award.confirmedAt?new Date(award.confirmedAt).toLocaleString():'Confirmed delivery receipt'} · #{award.taskId.slice(0,6).toUpperCase()}</small></div><b>+{award.points}</b></article>)}</div>}
+    </section>
+  </div>;
 }

@@ -12,5 +12,3 @@ export function RoleHome({title, detail, actions, navigate}:{title:string;detail
    </button>)}</div>
  </section>;
 }
-
-export const screenLabels:Record<string,string>={Overview:'Home',Inventory:'Intake',Deliveries:'Deliveries',Messages:'Chats',Profile:'Profile','My donations':'Donations',Post:'Donate',Discover:'Explore',Allocation:'Plan deliveries',Setup:'Campaign setup',Members:'Member approvals',Requests:'Requests',Locations:'Shelter location',Activity:'Activity',Campaigns:'Campaigns',Support:'Support'};

@@ -1,3 +1,4 @@
+import {SeasonalPreference,SeasonalSnowfall} from './SeasonalSnowfall';
 import {ThemeControl} from './Appearance';
 import {useEffect,useRef,useState} from 'react';
 import type React from 'react';
@@ -51,7 +52,7 @@ export function Auth({onAuthenticated}:{onAuthenticated:(session:Session)=>void}
   }
   const title=step==='signup'?'A little warmth starts with you.':step==='confirm'?'Check your inbox.':step==='forgot'?'Let’s get you back in.':step==='reset'?'Choose a new password.':'Welcome back.';
   return <main className="auth-page">
-    <div className="auth-brand"><Logo/><div className="auth-story"><p className="auth-slogan">Bring warmth.<br/>Make it count.</p><p>From the first donation to the shelter’s confirmed receipt, WinterAid helps communities get winter essentials where they’re needed.</p></div></div>
+    <div className="auth-brand"><SeasonalSnowfall/><Logo/><div className="auth-story"><p className="auth-slogan">Bring warmth.<br/>Make it count.</p><p>From the first donation to the shelter’s confirmed receipt, WinterAid helps communities get winter essentials where they’re needed.</p></div></div>
     <section className="auth-content"><div className="auth-mobile-brand"><Logo/><p>Bring warmth. Make it count.</p></div><div className="auth-card">
       {(step==='login'||step==='signup')&&<div className="auth-tabs" aria-label="Account access"><button type="button" aria-pressed={step==='login'} className={step==='login'?'active':''} disabled={busy} onClick={()=>go('login')}>Sign in</button><button type="button" aria-pressed={step==='signup'} className={step==='signup'?'active':''} disabled={busy} onClick={()=>go('signup')}>Create account</button></div>}
       <div key={step} className="screen-motion"><h1 ref={heading} tabIndex={-1}>{title}</h1><p className="auth-detail">{step==='signup'?'Join the people bringing winter essentials where they’re needed.':step==='confirm'?`Enter the code sent to ${email}.`:step==='forgot'?'Enter your account email to request a reset code.':step==='reset'?'Enter your email code and a new secure password.':'Sign in to your WinterAid workspace.'}</p></div>
@@ -66,7 +67,7 @@ export function Auth({onAuthenticated}:{onAuthenticated:(session:Session)=>void}
       </form>
       {step==='confirm'&&<button className="text-button" disabled={busy} onClick={resend}>Resend verification code</button>}
       {step!=='login'&&step!=='signup'&&<button className="text-button" disabled={busy} onClick={()=>go('login')}>Back to sign in</button>}
-      <div className="auth-preferences"><ThemeControl/></div>
+      <div className="auth-preferences"><ThemeControl/><SeasonalPreference/></div>
     </div><footer>WinterAid · Community winter relief</footer></section>
   </main>
 }

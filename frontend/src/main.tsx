@@ -14,7 +14,9 @@ import type {Requirement} from './Requests';
 import {IntakeQueue} from './Intake';
 import {IncomingDeliveryDialog} from './DeliveryTracking';
 import type {IncomingDeliveryAlert} from './DeliveryTracking';
-import {RoleHome,screenLabels} from './RoleHome';
+import {RoleHome} from './RoleHome';
+import {campaignNavigation,screenLabels} from './navigation';
+import {SeasonalPreference} from './SeasonalSnowfall';
 import type {CampaignDirectory} from './Campaigns';
 import type {CommandBody,Category,Pledge,Need,Notice,SupportRequest,Task,Listing,RewardsData,ChatTarget} from './types';
 import {clearSession,restoreSession,renewSession,cognito} from './auth';
@@ -26,6 +28,8 @@ const PostDonation=lazy(()=>import('./Donations').then(module=>({default:module.
 const Marketplace=lazy(()=>import('./Marketplace').then(module=>({default:module.Marketplace})));
 const Deliveries=lazy(()=>import('./Deliveries').then(module=>({default:module.Deliveries})));
 const ShelterLocationSetup=lazy(()=>import('./ShelterLocations').then(module=>({default:module.ShelterLocationSetup})));
+const AuditLog=lazy(()=>import('./AuditLog').then(module=>({default:module.AuditLog})));
+const Leaderboard=lazy(()=>import('./Rewards').then(module=>({default:module.Leaderboard})));
 const Rewards=lazy(()=>import('./Rewards').then(module=>({default:module.Rewards})));
 const Profile=lazy(()=>import('./Profile').then(module=>({default:module.Profile})));
 const Support=lazy(()=>import('./Profile').then(module=>({default:module.Support})));
@@ -41,7 +45,7 @@ type Event = {action:string;actor:string;timestamp:number;summary:string;revisio
 type Overview = {incomingDeliveryAlerts?:IncomingDeliveryAlert[];mapsEnabled:boolean;listings:Listing[];rewards:RewardsData;profile:Member&{photoUrl?:string;phoneNumber?:string;stats:{donatedItemsDelivered:number;completedDeliveries:number;badge:string}};categories:Category[];globalRequirements:Need[];notices:Notice[];supportRequests:SupportRequest[];photosEnabled:boolean;member:Member;campaign:{revision:number;mode:string;name?:string;coverUrl?:string;createdAt?:number;radiusM:number;claimTtlSec:number};stock:Stock[];requirements:Requirement[];pledges:Pledge[];tasks:Task[];centers:Location[];shelters:Location[];events:Event[];pendingMembers:Member[];shelterMembers:Member[];routes:RoadRoute[];unreadMessages:number;unreadAnnouncements?:number;emailEnabled:boolean};
 type Allocation = {stockId:string;requirementId:string;centerId:string;shelterId:string;sku:string;quantity:number;distanceM:number};
 type Result = {allocated:number;unmet:number;unitMeters:number;allocations:Allocation[]};
-type Plan = {revision:number;digest:string;routeSource:string;baseline:Result;optimized:Result};
+type Plan = {revision:number;digest:string;maxUnits?:number;routeSource:string;baseline:Result;optimized:Result};
 type Repair = {revision:number;digest:string;releases:{taskId:string;shelterId:string;quantity:number;remaining:number;previousStatus:string}[];holds:{requirementId:string;shelterId:string;quantity:number;reason:string}[]};
 const local = import.meta.env.VITE_MODE !== 'cloud' && import.meta.env.DEV;
 const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/,'');
@@ -76,6 +80,7 @@ function App(){
   const [plan,setPlan]=useState<Plan|null>(null);
   const [repair,setRepair]=useState<Repair|null>(null);
   const [view,setView]=useState('Overview');
+  const [donationFocus,setDonationFocus]=useState<string>();
   const [trackingId,setTrackingId]=useState<string|null>(null);
   const [handledDeliveryAlerts,setHandledDeliveryAlerts]=useState<string[]>([]);
   const [announcementFocus,setAnnouncementFocus]=useState(0);
@@ -95,6 +100,7 @@ function App(){
   const [operationFeedback,setOperationFeedback]=useState('');
   useEffect(()=>{if(!operationFeedback)return;const timer=window.setTimeout(()=>setOperationFeedback(''),4200);return()=>clearTimeout(timer)},[operationFeedback]);
   const [load,setLoad]=useState(false);
+  const [showCustody,setShowCustody]=useState(false);
   const pending=useRef<{signature:string;key:string}|null>(null);
   const generation=useRef(0);
   const authentication=useRef(token||actor);authentication.current=token||actor;
@@ -119,16 +125,22 @@ function App(){
   async function loadDirectory(){const next=await api<CampaignDirectory>('/v1/campaigns');if(authentication.current===(token||actor))setDirectory(next)}
   useEffect(()=>{let active=true;setDirectory(null);if(enabled)void api<CampaignDirectory>('/v1/campaigns').then(next=>{if(active)setDirectory(next)}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[actor,token]);
   useEffect(()=>{setCampaign(sessionStorage.getItem(selectionKey)||defaultCampaign)},[selectionKey]);
-  function selectCampaign(id:string){if(busy)return;sessionStorage.setItem(selectionKey,id);if(id===campaign){setView('Overview');void refresh();return;}generation.current++;setTrackingId(null);setHandledDeliveryAlerts([]);setData(null);setAccount(null);setPlan(null);setRepair(null);pending.current=null;setView('Overview');setError('');setNotice('');setCampaign(id)}
+  function selectCampaign(id:string){if(busy)return;setShowCustody(false);sessionStorage.setItem(selectionKey,id);if(id===campaign){setView('Overview');void refresh();return;}generation.current++;setTrackingId(null);setHandledDeliveryAlerts([]);setData(null);setAccount(null);setPlan(null);setRepair(null);pending.current=null;setView('Overview');setError('');setNotice('');setCampaign(id)}
   async function joinedCampaign(id:string){await loadDirectory();if(id===campaign){setView('Overview');await refresh()}else selectCampaign(id)}
-  async function refresh(){
+  async function refresh(checkAccount=true){
     const gen=++generation.current;setLoad(true);
-    try{const own=await api<Member>('/account');if(gen!==generation.current)return;setAccount(own);if(own.active===false){setData(null);return}const next=await api<Overview>('/overview');if(gen===generation.current)setData(next)}
+    try{
+      if(!checkAccount&&data){
+        try{const next=await api<Overview>('/overview');if(gen===generation.current)setData(next);return}
+        catch(error){if(!(error instanceof ApiFailure)||error.status!==403)throw error;if(gen!==generation.current)return}
+      }
+      const own=await api<Member>('/account');if(gen!==generation.current)return;setAccount(own);if(own.active===false){setData(null);return}const next=await api<Overview>('/overview');if(gen===generation.current)setData(next)
+    }
     catch(e){if(gen===generation.current){if(e instanceof ApiFailure&&e.status===404){setData(null);setAccount(null);setView('Campaigns')}else setError((e as Error).message)}}
     finally{if(gen===generation.current)setLoad(false)}
   }
   useEffect(()=>{
-    setData(null);setAccount(null);setPlan(null);setRepair(null);setView('Overview');setError('');setNotice('');setChatTarget(undefined);setQuestionListingId(undefined);pending.current=null;
+    setData(null);setAccount(null);setPlan(null);setRepair(null);setView('Overview');setError('');setNotice('');setDonationFocus(undefined);setChatTarget(undefined);setQuestionListingId(undefined);pending.current=null;
     if(enabled)void refresh();else generation.current++;
     return()=>{generation.current++};
   },[actor,selectionKey,campaign]);
@@ -149,9 +161,9 @@ function App(){
     }finally{setBusy(false)}
   }
   function openSupportChat(){setChatTarget(undefined);setQuestionListingId(undefined);setPreferCoordinator(true);setView('Messages')}
-  async function preview(){
+  async function preview(maxUnits?:number){
     setBusy(true);setError('');setNotice('');
-    try{setPlan(await api<Plan>('/plans/preview'));setView('Allocation')}
+    try{setPlan(await api<Plan>('/plans/preview'+(maxUnits?'/'+maxUnits:'')));setView('Allocation')}
     catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
   async function previewRepair(){
@@ -164,7 +176,7 @@ function App(){
   }
   useEffect(()=>{
     if(!enabled||busy)return;
-    const check=()=>{if(document.visibilityState==='visible')void refresh()};
+    const check=()=>{if(document.visibilityState==='visible'&&navigator.onLine)void refresh(false)};
     const timer=setInterval(check,data?.member.role==='SHELTER'?15000:30000);
     document.addEventListener('visibilitychange',check);
     return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check)};
@@ -179,7 +191,6 @@ function App(){
   const assignedShelter=!!data?.shelters.some(s=>s.id===member?.shelterId);
 
   const role=member?.role??account?.role;
-  const tabs=!member?['Overview']:role==='COORDINATOR'?['Overview','Inventory','Deliveries','Messages','Profile']:role==='DONOR'?['Overview','My donations','Post','Messages','Profile']:role==='SHELTER'?['Overview','Requests','Deliveries','Messages','Profile']:['Overview','Deliveries','Messages','Profile'];
   const intakeCount=data?.pledges.filter(p=>p.status==='PLEDGED').length||0;
   const pickupCount=data?.tasks.filter(t=>t.status==='CLAIMED').length||0;
   const arrivalCount=data?.tasks.filter(t=>t.status==='ARRIVED').length||0;
@@ -193,9 +204,10 @@ function App(){
   if(!intakeCount&&pickupCount)coordinatorActions.unshift(coordinatorActions.splice(1,1)[0]);
   if(data&&(!data.centers.length||!data.shelters.length))coordinatorActions.unshift({label:'Set up your campaign',detail:!data.centers.length?'Add the campaign’s collection center':'Add a shelter to receive donations',target:'Setup'});
   const announcementCount=data?.unreadAnnouncements??0;
-  const tools=!member?['Campaigns']:role==='COORDINATOR'?['Campaigns','Allocation','Members','Setup','Activity','Support']:role==='SHELTER'?['Campaigns','Locations','Support']:['Campaigns','Discover','Support'];
+  const {tabs,tools}=campaignNavigation(member?.role);
   function navigate(page:string){
     if(page==='Post'){startPost();return}
+    if(page==='My donations')setDonationFocus(undefined);
     if(page==='Campaigns')void loadDirectory().catch(reason=>setError((reason as Error).message));
     if(page==='Messages'){setChatTarget(undefined);setQuestionListingId(undefined);setPreferCoordinator(false);setAnnouncementFocus(0)}
     setView(page);
@@ -206,8 +218,8 @@ function App(){
   const activeRequests=data?.requirements.filter(r=>r.need>0)??[];
   const urgentRequests=activeRequests.filter(r=>r.priority==='CRITICAL'||r.priority==='HIGH');
   const nextVolunteerDelivery=role==='VOLUNTEER'?activeTasks.find(task=>task.volunteerSub===member?.sub):undefined;
-  const requestedUnits=data?.requirements.reduce((sum,request)=>sum+request.target,0)??0;
-  const receivedUnits=data?.requirements.reduce((sum,request)=>sum+request.received+request.externalReceived,0)??0;
+  const requestedUnits=data?.requirements.reduce((sum,request)=>sum+(request.cancelledAt?0:request.target),0)??0;
+  const receivedUnits=data?.requirements.reduce((sum,request)=>sum+(request.cancelledAt?0:request.received+request.externalReceived),0)??0;
   const dashboard=data&&({
     COORDINATOR:{title:'Campaign home',description:'Keep donations, shelter requests and volunteer handovers moving from one place.',action:'Review intake',destination:'Inventory',stats:[
       stat('Awaiting intake',intakeCount,'Donations to check','Inventory','pine'),
@@ -230,6 +242,19 @@ function App(){
       stat('Incoming deliveries',assignedShelter?activeTasks.length:null,'Planned and active handovers','Deliveries','blue'),
       stat('Confirmed receipts',assignedShelter?confirmedTasks.length:null,'Completed shelter handovers','Impact','amber')]}
   })[data.member.role];
+  function relatedAction(target:ChatTarget){
+    if(!data)return;
+    if(target.kind==='TASK'&&data.tasks.some(task=>task.id===target.entityId)){
+      return {label:'Open delivery tracking',run:()=>{setTrackingId(target.entityId);setView('Deliveries')}};
+    }
+    const pledge=data.pledges.find(item=>target.kind==='DONATION'?item.id===target.entityId:item.tracking?.some(delivery=>delivery.id===target.entityId));
+    if(role==='DONOR'&&pledge)return {label:'Open donation details',run:()=>{setDonationFocus(pledge.id);setView('My donations')}};
+    if(role==='COORDINATOR'&&pledge)return {label:'Open donation intake',run:()=>setView('Inventory')};
+  }
+  function noticeAction(notice:Notice){
+    if(notice.taskId)return relatedAction({kind:'TASK',entityId:notice.taskId});
+    if(notice.pledgeId)return relatedAction({kind:'DONATION',entityId:notice.pledgeId});
+  }
   const deliveryAlert=role==='SHELTER'&&!trackingId?data?.incomingDeliveryAlerts?.find(alert=>!handledDeliveryAlerts.includes(alert.taskId)):undefined;
   async function handleDeliveryAlert(alert:IncomingDeliveryAlert,track:boolean){
     if(busy)return;
@@ -257,7 +282,7 @@ function App(){
         </>}
         {error&&<div className="alert" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}>×</button></div>}
         {notice&&<div className="notice" role="status">{notice}<button aria-label="Dismiss notification" onClick={()=>setNotice('')}>×</button></div>}
-        <Suspense fallback={<ScreenSkeleton/>}>{view==='Campaigns'?<Campaigns directory={directory} selected={campaign} busy={busy} api={api} onJoined={joinedCampaign} onSelect={selectCampaign} reload={loadDirectory} current={data?{createdAt:data.campaign.createdAt,confirmed:role==='COORDINATOR'?total(data.stock,'delivered'):role==='SHELTER'&&assignedShelter?confirmedTasks.length:undefined,confirmedLabel:role==='COORDINATOR'?'Units delivered':'Receipts confirmed',outstanding:role==='COORDINATOR'||role==='SHELTER'&&assignedShelter?activeRequests.length:undefined}:undefined}/>:!data?<div className="panel">{account?.active===false?<><h2>Membership review pending</h2><p>A coordinator for this campaign must approve your {account.role.toLowerCase()} membership. You can browse and participate in other campaigns while you wait.</p><button className="secondary" disabled={load} onClick={refresh}>Check approval status</button>{account.role==='SHELTER'&&<ShelterLocationSetup api={api} command={command} busy={busy} mapsEnabled={account.mapsEnabled===true} pending/>}</>:load?<ScreenSkeleton/>:<><Empty>Choose a campaign to join or try loading this campaign again.</Empty><button className="secondary" type="button" onClick={()=>void refresh()}>Retry loading</button></>}</div>:<>
+        <Suspense fallback={<ScreenSkeleton/>}>{view==='Campaigns'?<Campaigns directory={directory} selected={campaign} busy={busy} api={api} onJoined={joinedCampaign} onSelect={selectCampaign} reload={loadDirectory} current={data?{createdAt:data.campaign.createdAt,confirmed:role==='COORDINATOR'?total(data.stock,'delivered'):role==='SHELTER'&&assignedShelter?confirmedTasks.length:undefined,confirmedLabel:role==='COORDINATOR'?'Units delivered':'Receipts confirmed',outstanding:role==='COORDINATOR'||role==='SHELTER'&&assignedShelter?activeRequests.length:undefined}:undefined}/>:!data?<div className="panel">{account?.active===false?<><h2>Membership review pending</h2><p>A coordinator for this campaign must approve your {account.role.toLowerCase()} membership. You can browse and participate in other campaigns while you wait.</p><button className="secondary" disabled={load} onClick={()=>void refresh()}>Check approval status</button>{account.role==='SHELTER'&&<ShelterLocationSetup api={api} command={command} busy={busy} mapsEnabled={account.mapsEnabled===true} pending/>}</>:load?<ScreenSkeleton/>:<><Empty>Choose a campaign to join or try loading this campaign again.</Empty><button className="secondary" type="button" onClick={()=>void refresh()}>Retry loading</button></>}</div>:<>
           {member?.role==='COORDINATOR'&&<>
             {view==='Overview'&&<>
               <RoleHome title="What needs attention" detail="Review incoming goods, plan deliveries and confirm handovers." actions={coordinatorActions} navigate={setView}/>
@@ -270,17 +295,17 @@ function App(){
               {!repair.releases.length&&<Empty>No excess uncollected stock can be released.</Empty>}
               <div className="approve"><span>Snapshot revision {repair.revision}</span><button className="primary" disabled={busy||!repair.releases.length||repair.revision!==data.campaign.revision} onClick={()=>command('repair',{revision:repair.revision,digest:repair.digest})}>Approve repair</button></div>
             </Section>}
-            {view==='Inventory'&&<><Section title="Donation intake" detail="Count the goods at the collection center and label accepted goods with the batch ID."><IntakeQueue pledges={data.pledges} itemName={itemName} centerName={centerName} busy={busy} command={command}/></Section><details className="panel compact-details"><summary>Stock at collection points</summary>{data.stock.length?<StockTable/>:<Empty>No stock has been received for this campaign yet.</Empty>}</details><details className="panel compact-details"><summary>All donation records</summary>{pledgeList}</details></>}
-            {view==='Allocation'&&<><Section title="Allocate available stock" detail="Match accepted stock to shelter requests using checked road distances." action={<button className="secondary" disabled={busy} onClick={preview}>Generate plan</button>}>{!plan?<Empty>Generate a plan to compare coverage and review proposed deliveries.</Empty>:<><div className="comparison">{[['Nearest-center baseline',plan.baseline],['WinterAid optimizer',plan.optimized]].map(([title,r])=>{const result=r as Result;return <div className={'comparison-card '+(title==='WinterAid optimizer'?'optimal':'')} key={String(title)}><h3>{String(title)}</h3><strong>{result.allocated} / {result.allocated+result.unmet}</strong><p>Units allocated</p><ProgressIndicator value={result.allocated} max={result.allocated+result.unmet} label={String(title)+' allocation coverage'}/><p>{result.unmet} unmet · {nfmt(result.unitMeters)} unit-metres</p></div>})}</div><div className="table-wrap"><table><thead><tr><th>Origin</th><th>Destination</th><th>Units</th><th>Road distance</th></tr></thead><tbody>{plan.optimized.allocations.map((a,i)=><tr key={i}><td data-label="Origin">{centerName(a.centerId)}</td><td data-label="Destination">{shelterName(a.shelterId)}</td><td data-label="Items">{a.quantity}</td><td data-label="Road distance">{a.distanceM/1000} km</td></tr>)}</tbody></table></div><div className="approve"><span>Snapshot revision {plan.revision} · review before approval</span><button className="primary" disabled={busy||!plan.optimized.allocated||plan.revision!==data.campaign.revision} onClick={()=>command('approve',{revision:plan.revision,digest:plan.digest})}>Approve plan</button></div></>}</Section><Section title="Requirements"><RequestList requests={data.requirements} itemName={itemName} shelterName={shelterName}/></Section></>}
+            {view==='Inventory'&&<><Section title="Donation intake" detail="Count the goods at the collection center and label accepted goods with the batch ID."><IntakeQueue pledges={data.pledges} itemName={itemName} centerName={centerName} busy={busy} command={command}/></Section><details className="panel compact-details" open={showCustody} onToggle={event=>setShowCustody(event.currentTarget.open)}><summary>Inventory transaction history</summary>{showCustody&&<AuditLog key={campaign+'-inventory'} api={api} revision={data.campaign.revision} itemName={itemName} centerName={centerName} inventory/>}</details><details className="panel compact-details"><summary>Stock at collection points</summary>{data.stock.length?<StockTable/>:<Empty>No stock has been received for this campaign yet.</Empty>}</details><details className="panel compact-details"><summary>All donation records</summary>{pledgeList}</details></>}
+            {view==='Allocation'&&<><Section title="Allocate available stock" detail="Match accepted stock to shelter requests using checked road distances." action={<form className="allocation-config" onSubmit={event=>{event.preventDefault();const limit=new FormData(event.currentTarget).get('limit');void preview(limit?Number(limit):undefined)}}><label>Unit limit <input name="limit" type="number" min="1" max="20" inputMode="numeric" placeholder="All eligible"/></label><button className="secondary" disabled={busy}>Generate plan</button></form>}>{!plan?<Empty>Generate a plan to compare coverage and review proposed deliveries.</Empty>:<><div className="comparison">{[['Nearest-center baseline',plan.baseline],['WinterAid optimizer',plan.optimized]].map(([title,r])=>{const result=r as Result;return <div className={'comparison-card '+(title==='WinterAid optimizer'?'optimal':'')} key={String(title)}><h3>{String(title)}</h3><strong>{result.allocated} / {result.allocated+result.unmet}</strong><p>Units allocated</p><ProgressIndicator value={result.allocated} max={result.allocated+result.unmet} label={String(title)+' allocation coverage'}/><p>{result.unmet} unmet · {nfmt(result.unitMeters)} unit-metres</p></div>})}</div><div className="table-wrap"><table><thead><tr><th>Origin</th><th>Destination</th><th>Units</th><th>Road distance</th></tr></thead><tbody>{plan.optimized.allocations.map((a,i)=><tr key={i}><td data-label="Origin">{centerName(a.centerId)}</td><td data-label="Destination">{shelterName(a.shelterId)}</td><td data-label="Items">{a.quantity}</td><td data-label="Road distance">{a.distanceM/1000} km</td></tr>)}</tbody></table></div><div className="approve"><span>Snapshot revision {plan.revision}{plan.maxUnits&&' · Up to '+plan.maxUnits+' units'}</span><button className="primary" disabled={busy||!plan.optimized.allocated||plan.revision!==data.campaign.revision} onClick={()=>command('approve',{revision:plan.revision,digest:plan.digest,...(plan.maxUnits?{maxUnits:plan.maxUnits}:{})})}>Approve plan</button></div></>}</Section><Section title="Requirements"><RequestList requests={data.requirements} itemName={itemName} shelterName={shelterName}/></Section></>}
             {view==='Deliveries'&&<>{taskList}</>}
-            {view==='Activity'&&<Section title="Audit history" detail="Committed operations in this campaign.">{!data.events.length?<Empty>No committed operations.</Empty>:data.events.map(e=><div key={e.revision} className="event"><span className="event-dot"/><div><strong>{e.summary}</strong><p>{e.actor} · {new Date(e.timestamp).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST</p></div><small>#{e.revision}</small></div>)}</Section>}
+            {view==='Activity'&&<AuditLog key={campaign+'-activity'} api={api} revision={data.campaign.revision} itemName={itemName} centerName={centerName}/>}
           </>}
           {role==='DONOR'&&view==='Overview'&&data.pledges.some(p=>p.status==='PLEDGED'||p.inTransitQty)&&<button className="role-action donor-resume" onClick={()=>setView('My donations')}>
             <span className="role-action-icon"><NavIcon name="My donations"/></span><span className="role-action-text"><strong>{data.pledges.some(p=>p.status==='PLEDGED')?'Donation drop-off pending':'Your donation is on the way'}</strong><small>Open Donations for the collection point and current status</small></span><span aria-hidden="true">›</span>
           </button>}
           {view==='Overview'&&role==='DONOR'&&<RoleHome title="Keep giving" detail="Find what shelters need and see the supplies you’ve already contributed." actions={[{label:'Explore shelter needs',detail:'See requested winter essentials',target:'Discover'},{label:'Your donation history',detail:'View drop-offs and confirmed arrivals',target:'My donations'},{label:'Community recognition',detail:'See your impact and leaderboard',target:'Profile'}]} navigate={navigate}/>}
           {view==='Discover'&&<Marketplace listings={data.listings} needs={data.globalRequirements} categories={data.categories} centers={data.centers} canDonate={member?.role==='DONOR'} onDonate={sku=>startPost(sku?{sku}:undefined)} onQuestion={askAbout}/>}
-          {member?.role==='DONOR'&&view==='My donations'&&<Donations key={campaign} data={data} api={api} mapsEnabled={data.mapsEnabled} busy={busy} command={command} onChat={openChat} onEdit={p=>startPost(p,true)} onAgain={p=>startPost(p)} onPost={()=>startPost()} onImpact={()=>setView('Profile')}/>}
+          {member?.role==='DONOR'&&view==='My donations'&&<Donations key={campaign+':'+(donationFocus||'list')} initialDonationId={donationFocus} data={data} api={api} mapsEnabled={data.mapsEnabled} busy={busy} command={command} onChat={openChat} onEdit={p=>startPost(p,true)} onAgain={p=>startPost(p)} onPost={()=>startPost()} onImpact={()=>setView('Profile')}/>}
           {member?.role==='DONOR'&&view==='Post'&&<PostDonation key={campaign+postDraft.key} data={data} busy={busy} api={api} command={command} seed={postDraft.seed} editing={postDraft.editing} onDone={()=>setView('My donations')}/>}
 
           {role==='SHELTER'&&view==='Overview'&&<RoleHome title={arrivalCount?'A delivery is waiting':'Manage shelter supplies'} detail={arrivalCount?'Open the delivery to verify the handover and confirm the count.':'Request goods, review deliveries or update your handover location.'} actions={[
@@ -297,16 +322,17 @@ function App(){
           {role==='VOLUNTEER'&&view==='Overview'&&<RoleHome title="Your next journey" detail="Check available work and track your current assignments." actions={[{label:'Browse deliveries',detail:'Available, assigned and completed journeys',target:'Deliveries',count:activeTasks.filter(task=>task.status==='OPEN').length},{label:'Messages',detail:'Keep in touch with your handover team',target:'Messages'},{label:'Contribution history',detail:'Your confirmed deliveries and helping points',target:'Profile'}]} navigate={navigate}/>}
           {role==='VOLUNTEER'&&view==='Deliveries'&&taskList}
           {view==='Setup'&&member?.role==='COORDINATOR'&&<CampaignSetup key={campaign} data={data} busy={busy} command={command} api={api}/>}
-          {view==='Messages'&&<Messages key={campaign+data.member.sub} sessionKey={campaign+':'+(token||actor)} sub={data.member.sub} api={api} command={command} busy={busy} initialTarget={chatTarget} questionListingId={questionListingId} preferCoordinator={preferCoordinator} openAnnouncements={announcementFocus} notices={data.notices} onUnread={count=>setData(current=>current&&current.unreadMessages!==count?{...current,unreadMessages:count}:current)}/>}
+          {view==='Messages'&&<Messages key={campaign+data.member.sub} sessionKey={campaign+':'+(token||actor)} sub={data.member.sub} api={api} command={command} busy={busy} initialTarget={chatTarget} questionListingId={questionListingId} preferCoordinator={preferCoordinator} openAnnouncements={announcementFocus} notices={data.notices} noticeAction={noticeAction} relatedAction={relatedAction} onUnread={count=>setData(current=>current&&current.unreadMessages!==count?{...current,unreadMessages:count}:current)}/>}
           {view==='Support'&&<><Section title="Delivery help" detail="If goods or quantities do not match a task, contact your coordinator before confirming the handover."><button className="secondary" onClick={openSupportChat}>{member?.role==='COORDINATOR'?'Open handover conversations':'Message your coordinator'}</button></Section><Support key={campaign} profile={data.profile} requests={data.supportRequests} photosEnabled={data.photosEnabled} token={token} api={api} command={command} busy={busy}/></>}
             {role==='COORDINATOR'&&view==='Members'&&<Section title="Membership requests" detail="Check identity and contact ownership. Review shelter location proposals in Campaign setup → Maps, then approve membership here.">{!data.pendingMembers?.length?<Empty>No memberships waiting for review.</Empty>:data.pendingMembers.map(p=><form className="member-request" key={p.sub} onSubmit={e=>submitForm(e,'approve_member',f=>({sub:p.sub,shelterId:String(f.get('shelterId')||''),identityChecked:f.get('identityChecked')==='on',contactChecked:f.get('contactChecked')==='on'}))}><div><strong>{p.displayName}</strong><p>{p.email}</p><Badge value={p.role}/></div>{p.role==='SHELTER'&&<label>Verified shelter<select name="shelterId" defaultValue={p.preferredShelterId||''} required><option value="">Choose a verified shelter</option>{data.shelters.filter(s=>s.verified).map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label>}<label className="checkbox-label"><input type="checkbox" name="identityChecked" required/>Identity checked privately</label><label className="checkbox-label"><input type="checkbox" name="contactChecked" required/>Contact ownership checked</label><button className="primary" disabled={busy}>Approve membership</button></form>)}</Section>}
+          {view==='Leaderboard'&&(data.rewards.eligible||role==='COORDINATOR')&&<Leaderboard key={campaign} data={data.rewards}/>}
           {view==='Profile'&&<>
             <Profile key={campaign} profile={data.profile} requests={data.supportRequests} photosEnabled={data.photosEnabled} token={token} api={api} command={command} busy={busy}/>
             <Section title="Campaign participation" action={<button className="secondary" type="button" onClick={()=>navigate('Campaigns')}>Browse campaigns</button>}>
               {directory?<ul className="profile-campaigns">{directory.campaigns.filter(entry=>entry.joined).map(entry=><li key={entry.id}><span><strong>{entry.name}</strong><small>{entry.role?label(entry.role):'Member'} · {entry.active?'Active':'Coordinator review pending'}</small></span>{entry.id===campaign?<span className="badge badge-normal">Selected</span>:<button className="text-button" type="button" disabled={busy} onClick={()=>selectCampaign(entry.id)}>Open campaign</button>}</li>)}</ul>:<p className="field-help">Campaign memberships are loading.</p>}
             </Section>
-            <Section title="Appearance"><ThemeControl/></Section>
-            <Rewards key={campaign+data.member.role} data={data.rewards} busy={busy} command={command}/>
+            <Section title="Appearance"><ThemeControl/><SeasonalPreference/></Section>
+            <Rewards key={campaign+data.member.role} data={data.rewards} busy={busy} command={command} onLeaderboard={()=>navigate('Leaderboard')}/>
             <Section title="Email notifications" detail="Receive opt-in message and confirmed-delivery notifications. Private message contents stay inside WinterAid."><div className="preference-row"><div><strong>Campaign activity emails</strong><p>{data.emailEnabled?'Choose whether WinterAid emails you about campaign activity.':'Email notifications are awaiting AWS SES production access. In-app messages work now.'}</p></div><button className={'toggle '+(member?.emailNotifications?'on':'')} role="switch" aria-label="Campaign activity email notifications" aria-checked={!!member?.emailNotifications} disabled={busy||!data.emailEnabled} onClick={()=>command('preferences',{emailNotifications:!member?.emailNotifications})}><span/></button></div></Section>
 
             {member?.role==='COORDINATOR'&&<Section title="Campaign tools"><div className="account-tools"><button className="secondary" onClick={()=>setView('Setup')}>Campaign setup</button><button className="secondary" onClick={()=>setView('Allocation')}>Plan deliveries</button><button className="secondary" onClick={()=>setView('Members')}>Member approvals</button><button className="secondary" onClick={()=>setView('Discover')}>Explore campaign needs</button><button className="secondary" onClick={()=>setView('Activity')}>Campaign activity</button></div></Section>}
@@ -314,7 +340,7 @@ function App(){
             <Section title="Need help?"><button className="secondary full" onClick={()=>setView('Support')}>Open Support</button></Section>
             {!local&&<button className="secondary full" onClick={signOut}>Sign out of WinterAid</button>}
           </>}
-          {view==='Overview'&&<RecentUpdates notices={data.notices} onOpen={openNotifications}/>}
+          {view==='Overview'&&<RecentUpdates notices={data.notices} onOpen={openNotifications} noticeAction={noticeAction}/>}
         </>}</Suspense>
         </div>
         <footer>WinterAid · {isLive?'Live campaign':data?'Practice campaign':'Campaign workspace'}</footer>
@@ -323,3 +349,6 @@ function App(){
   </AppShell>
 }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
+if(import.meta.env.PROD&&'serviceWorker' in navigator){
+  window.addEventListener('load',()=>{void navigator.serviceWorker.register('/sw.js').catch(()=>{})},{once:true});
+}

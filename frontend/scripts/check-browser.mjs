@@ -109,8 +109,14 @@ try{
   await set('.inline-form input[name="rejected"]','0');
   await click('.inline-form button','Verify receipt');
   await contains('Verified 4 items');
+  await click('summary','Inventory transaction history');
+  await contains('Before and after counts');
+  await contains('Verified 4 items at collection center');
+  await waitFor('!!document.querySelector(".custody-entry dd")');
   await nav('Home');await click('.role-action','Plan deliveries');
+  await set('.allocation-config input','20');
   await click('.panel-head button','Generate plan');
+  await contains('Up to 20 units');
   await click('.approve button','Approve plan');
   await contains('Allocation approved');
 
@@ -172,12 +178,25 @@ try{
   await contains('Browser test '+suffix);
   await click('.chat-back','All chats');
   await click('[aria-label^="Notifications"]');await contains('Campaign announcements');
-  await nav('Profile');await contains('Donor leaderboard');
+  await nav('Leaderboard');await contains('Donor leaderboard');
+  await set('.board-controls input','NoMatchingDonor');
+  await contains('No visible contributors match');
+  await click('summary[aria-label="Account menu"]');await click('.account-popover button','Profile and preferences');
+  await contains('Verified activity');
+  await click('.seasonal-preference input');
+  await waitFor(`document.documentElement.dataset.snow==='off'`);
   await set('.theme-control select','dark');await waitFor(`document.documentElement.dataset.color==='dark'`);
   await call('Page.reload');await contains('Campaign home');
-  await waitFor(`document.documentElement.dataset.color==='dark'`);
+  await waitFor(`document.documentElement.dataset.color==='dark'&&document.documentElement.dataset.snow==='off'`);
+  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await click('button[aria-label="Find in WinterAid"]');
+  await set('.command-palette input','zzzzzzzz');
+  await contains('No matching destinations');
+  await set('.command-palette input','Plan deliveries');
+  await click('.command-palette button','Plan deliveries');
+  await contains('Allocate available stock');
 
-  console.log('PASS: campaign creation and switching, donation and intake, shelter requests, allocation, claim, pickup, tracking, receipt, messaging, profile and persisted theme at 390px.');
+  console.log('PASS: campaign switching, intake and inventory history, shelter requests, bounded allocation, claim, pickup, tracking, receipt, messaging, leaderboard, profile, saved theme and command search.');
   const authOrigin=process.env.WINTERAID_AUTH_BROWSER_URL;
   if(authOrigin){
     await call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
