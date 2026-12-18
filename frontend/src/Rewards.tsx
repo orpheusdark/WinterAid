@@ -61,23 +61,50 @@ export function Leaderboard({data}:{data:RewardsData}){
 }
 
 const activityDate=new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'UTC'});
+const monthName=new Intl.DateTimeFormat('en-GB',{month:'short',timeZone:'UTC'});
+const dayMs=86400000;
 function ActivityHeatmap({awards}:{awards:RewardsData['awards']}){
-  const dayMs=86400000;
-  const today=Math.floor(Date.now()/dayMs);
-  const start=today-83;
-  const days=new Map<number,number>();
+  const now=new Date();
+  const currentYear=now.getUTCFullYear();
+  const [year,setYear]=useState(currentYear);
+  const start=Date.UTC(year,0,1)/dayMs;
+  const end=Date.UTC(year+1,0,1)/dayMs;
+  const today=Math.floor(now.getTime()/dayMs);
+  const firstWeekday=new Date(start*dayMs).getUTCDay();
+  const lastDay=year===currentYear?Math.min(end,today+1):end;
+  const columns=Math.ceil((end-start+firstWeekday)/7);
+  const counts=new Map<number,number>();
+  const availableYears=new Set([currentYear]);
   for(const award of awards){
-    if(!award.confirmedAt)continue;
+    if(!award.confirmedAt||!Number.isFinite(Number(award.confirmedAt)))continue;
     const day=Math.floor(award.confirmedAt/dayMs);
-    if(day>=start&&day<=today)days.set(day,(days.get(day)??0)+1);
+    if(day>today)continue;
+    availableYears.add(new Date(day*dayMs).getUTCFullYear());
+    if(day>=start&&day<lastDay)counts.set(day,(counts.get(day)??0)+1);
   }
-  const visible=[...days].sort(([dayA],[dayB])=>dayB-dayA);
-  return <section className="panel contribution-calendar"><div className="panel-head"><div><h2>Verified activity</h2><p>Contribution records in the last 12 weeks, grouped by confirmation date in UTC.</p></div></div>
-    {visible.length>0?<><div className="activity-heatmap" aria-hidden="true">{Array.from({length:84},(_,index)=>{
-      const day=start+index;const count=days.get(day)??0;
-      return <span key={day} title={`${activityDate.format(day*dayMs)} · ${count} confirmed`} data-level={Math.min(3,count)}/>;
-    })}</div><details className="activity-dates"><summary>Confirmed activity by date</summary><ul>{visible.map(([day,count])=><li key={day}>{activityDate.format(day*dayMs)} · {count} {count===1?'record':'records'}</li>)}</ul></details></>:
-      <p className="empty">There are no dated confirmations in the last 12 weeks.</p>}
+  const activity=[...counts].sort(([left],[right])=>right-left);
+  const total=activity.reduce((sum,[,count])=>sum+count,0);
+  return <section className="panel contribution-calendar">
+    <div className="panel-head"><div><h2>Contribution calendar</h2><p>{total.toLocaleString()} shelter-confirmed {total===1?'contribution':'contributions'} in {year}</p></div>
+      <label>Year<select aria-label="Contribution year" value={year} onChange={event=>setYear(Number(event.target.value))}>{[...availableYears].sort((a,b)=>b-a).map(option=><option key={option}>{option}</option>)}</select></label>
+    </div>
+    <div className="contribution-calendar-scroll" tabIndex={0} aria-label={`Contribution calendar for ${year}. Scroll to see all weeks.`}>
+      <div className="contribution-grid" style={{gridTemplateColumns:`28px repeat(${columns},var(--calendar-cell))`}} aria-hidden="true">
+        {[['Mon',3],['Wed',5],['Fri',7]].map(([label,row])=><span className="calendar-axis" key={label} style={{gridColumn:1,gridRow:row}}>{label}</span>)}
+        {Array.from({length:12},(_,month)=>{
+          const day=Date.UTC(year,month,1)/dayMs;
+          return <span className="calendar-axis" key={month} style={{gridRow:1,gridColumn:2+Math.floor((day-start+firstWeekday)/7)}}>{monthName.format(day*dayMs)}</span>;
+        })}
+        {Array.from({length:lastDay-start},(_,index)=>{
+          const day=start+index;
+          const count=counts.get(day)??0;
+          const cell=index+firstWeekday;
+          return <span key={day} className="calendar-day" style={{gridRow:2+cell%7,gridColumn:2+Math.floor(cell/7)}} title={`${activityDate.format(day*dayMs)} · ${count} confirmed`} data-level={Math.min(count,4)}/>;
+        })}
+      </div>
+    </div>
+    <div className="calendar-legend" aria-hidden="true"><span>Less</span>{[0,1,2,3,4].map(level=><span key={level} className="calendar-day" data-level={level}/>)}<span>More</span></div>
+    {activity.length>0?<details className="activity-dates"><summary>Confirmed activity by date (UTC)</summary><ul>{activity.map(([day,count])=><li key={day}>{activityDate.format(day*dayMs)} · {count} {count===1?'contribution':'contributions'}</li>)}</ul></details>:<p className="field-help">There are no confirmed contributions in {year}.</p>}
   </section>;
 }
 

@@ -219,6 +219,7 @@ Resources:
         AllowOrigins: [!Ref AllowedOrigin]
         AllowMethods: [GET,POST,OPTIONS]
         AllowHeaders: [Authorization,Content-Type,Idempotency-Key]
+        ExposeHeaders: [Content-Disposition]
         MaxAge: 300
       DefaultRouteSettings:
         ThrottlingBurstLimit: 20

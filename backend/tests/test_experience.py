@@ -56,6 +56,33 @@ class ExperienceTests(unittest.TestCase):
         self.assertNotIn('handoverCode',self.service.overview('demo-donor')['pledges'][0]['tracking'][0])
         with self.assertRaises(ApiError):self.cmd('verify_handover',{'id':self.task,'code':code},'demo-volunteer-two')
         self.verify();self.assertNotIn('handoverCode',self.service.overview('demo-shelter-x')['tasks'][0])
+    def test_qr_is_readable_only_by_shelter_and_does_not_replace_receipt(self):
+        self.prepare();self.arrive()
+        shelter_task=self.service.overview('demo-shelter-x')['tasks'][0]
+        token=shelter_task['handoverQrToken']
+        self.assertRegex(token,r'^[A-Za-z0-9_-]{43}$')
+        for actor in ('demo-volunteer-one','demo-coordinator'):
+            self.assertNotIn('handoverQrToken',self.service.overview(actor)['tasks'][0])
+        data={'id':self.task,'qrToken':token}
+        with self.assertRaises(ApiError):self.cmd('verify_handover',data,'demo-volunteer-two')
+        self.assertTrue(self.cmd('verify_handover',data,'demo-volunteer-one')['task']['handoverVerifiedAt'])
+        with self.assertRaises(ApiError):self.cmd('verify_handover',data,'demo-volunteer-one')
+        task=self.service.overview('demo-shelter-x')['tasks'][0]
+        self.assertEqual(task['status'],'ARRIVED')
+        self.assertNotIn('handoverQrToken',task)
+        self.assertNotIn('handoverCode',task)
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],0)
+        self.cmd('confirm',{'id':self.task,'confirmedQty':self.quantity},'demo-shelter-x')
+        self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],self.quantity)
+
+    def test_reset_invalidates_qr_and_preserves_six_digit_fallback(self):
+        self.prepare();self.arrive()
+        original=self.service.overview('demo-shelter-x')['tasks'][0]['handoverQrToken']
+        self.cmd('reset_handover',{'id':self.task,'reason':'Confirmed shelter needs a replacement credential'})
+        self.assertNotEqual(original,self.service.overview('demo-shelter-x')['tasks'][0]['handoverQrToken'])
+        self.assertFalse(self.cmd('verify_handover',{'id':self.task,'qrToken':original},'demo-volunteer-one')['verified'])
+        self.verify()
+        self.assertTrue(self.service.overview('demo-shelter-x')['tasks'][0]['handoverVerifiedAt'])
     def test_certificates_use_own_dated_receipts_and_exclude_unconfirmed_contributions(self):
         self.prepare();self.arrive();self.verify()
         for actor in ('demo-donor','demo-volunteer-one'):
@@ -69,7 +96,7 @@ class ExperienceTests(unittest.TestCase):
         before=self.store.snapshot()
         with patch('certificates.render_certificate',return_value=b'%PDF-example') as render:
             for actor,role in (('demo-donor','DONOR'),('demo-volunteer-one','VOLUNTEER')):
-                self.assertEqual(self.service.contribution_certificate(actor),b'%PDF-example')
+                self.assertEqual(self.service.contribution_certificate(actor).pdf,b'%PDF-example')
                 record=render.call_args.args[0]
                 self.assertEqual((record.role,record.contributions,record.units),(role,1,self.quantity))
                 self.assertGreater(record.last_receipt_ms,0)
@@ -94,6 +121,7 @@ class ExperienceTests(unittest.TestCase):
         self.assertTrue(base64.b64decode(response['body']).startswith(b'%PDF-'))
         self.assertEqual(response['headers']['content-type'],'application/pdf')
         self.assertEqual(response['headers']['cache-control'],'private, no-store')
+        self.assertIn("filename*=UTF-8''Actual%20Contributor%20-%20WinterAid%20Certificate.pdf",response['headers']['content-disposition'])
     def test_wrong_code_attempts_are_durable_idempotent_and_lock_at_five(self):
         self.prepare()
         with patch('service.secrets.randbelow',side_effect=[123456,654321]):

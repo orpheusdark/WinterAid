@@ -34,8 +34,8 @@ The authoritative records are `META` for the active campaign and revision, `MEMB
 | Release or expire | `CLAIMED` → `OPEN` | Assigned volunteer releases, or coordinator/recovery worker acts after the deadline | Assignment cleared, reservation retained for another volunteer |
 | Repair | `OPEN` / `CLAIMED` → `OPEN` / `CANCELLED` | Coordinator reviews a current repair of excess uncollected units | Excess reserved units return to available, demand commitments and batch reservations fall, changed assignment clears |
 | Confirm pickup | `CLAIMED` → `PICKED_UP` | Coordinator confirms exact count before claim expiry | Reserved stock and batches enter transit |
-| Arrive | `PICKED_UP` → `ARRIVED` | Assigned volunteer | Arrival recorded, live tasks create the in-person handover challenge |
-| Verify or reset code | `ARRIVED` → `ARRIVED` | Assigned volunteer verifies, or coordinator resets a pending challenge | Verification recorded or challenge rotated. Failed attempts are counted and limited. |
+| Arrive | `PICKED_UP` → `ARRIVED` | Assigned volunteer | Arrival is recorded. Live tasks issue a one-time QR and six-digit fallback to the receiving shelter. |
+| Verify or reset handover | `ARRIVED` → `ARRIVED` | Assigned volunteer verifies with the QR or code, or a coordinator resets a pending challenge | Verification clears both credentials. A reset replaces both credentials. Failed attempts share a limit. |
 | Confirm receipt | `ARRIVED` → `COMPLETED` | The assigned shelter confirms the exact count after required verification | In-transit stock becomes delivered, requirement and batch balances update, delivery becomes eligible for recognition |
 
 Stale or invalid state changes produce a structured conflict. Unauthorized action or record scope produces a denial. The same valid operation key returns its original result. An attempted use of that key with a different payload is rejected.
@@ -52,6 +52,8 @@ Stale or invalid state changes produce a structured conflict. Unauthorized actio
 
 Use `.venv\Scripts\python.exe -m unittest discover -s backend/tests -t backend -q`, `npm.cmd run check:views --prefix frontend` and `npm.cmd run build --prefix frontend`. `frontend/scripts/check-browser.mjs` runs the authorized workflows against an isolated fixture and supports a separate synthetic Cognito run. It exercises a real intake, inventory history, shelter requests, delivery claim and handover, inbox, the dedicated leaderboard, command search and theme persistence.
 
+To exercise real QR decoding in the browser test, run `.venv\Scripts\python.exe backend/tests/browser_fixture.py` as the local API and set `WINTERAID_TEST_HANDOVER_QR=1` for the browser script. It feeds the displayed shelter QR through a simulated camera and checks the shelter’s separate confirmation.
+
 | Check | Outcome |
 | --- | --- |
 | Backend | 92 tests passed, including concurrent approval replay, custody conflict, request cancellation and scoped shelter locations |
@@ -64,7 +66,7 @@ The workspace evidence folder is `artifacts/validation/winteraid-operations`. It
 
 Inventory history starts recording new quantity changes at deployment. Backfilling historical deltas would require verified source records and a separate migration. Campaign snapshots and audit filters still read the complete campaign partition before returning a bounded response. Large history should be moved to an indexed, retention-aware read model when usage justifies the change. Coordinator approval of oversized full plans uses the bounded workflow above.
 
-The release does not introduce live GPS, background location collection, offline handover submission, QR receipt verification, contribution certificates, localization or WebSocket presence. The installed experience can show a public offline page. Connected operations remain server-authoritative. Maps and automatic email remain governed by the current AWS flags and account access. A full security assessment, physical phone testing and independent WCAG conformance certification are separate from the implemented controls and automated checks.
+The installed experience can show a public offline page. Connected operations remain server-authoritative. A QR scan verifies the in-person handover. The shelter then confirms receipt separately, and eligible donors and volunteers can download a recognition certificate from Profile. Live GPS, offline handover submission, localization and WebSocket presence remain follow-ups. Maps and automatic email are governed by the current AWS flags and account access. A full security assessment, physical phone testing and independent WCAG conformance certification are separate from the implemented controls and automated checks.
 
 For a future location pilot, 100 deliveries × 30 minutes × 2 updates per minute would produce about 6,000 position writes per month, before viewer reads, map tiles, routing, storage or transfer. Require per-assignment consent, a short retention period and server-side participant checks before enabling the capability. Use the Sydney pricing categories and account quotas to cost those traffic estimates. [Amazon Location pricing](https://aws.amazon.com/location/pricing/)
 

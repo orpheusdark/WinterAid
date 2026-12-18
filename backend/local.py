@@ -6,7 +6,7 @@ from storage import MemoryStore
 from service import Service,canonical,ApiError,guard
 from app import invoke
 from campaigns import Campaigns,MemoryCampaignRepository
-from certificates import PDF_HEADERS
+from certificates import CertificateDownload
 repo=MemoryCampaignRepository('winter-demo',fixture())
 class LocalIdentity:
     def contact(self,actor):
@@ -37,8 +37,8 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as e:status,payload=e.status,{'ok':False,'error':{'code':e.code,'message':e.message}}
         except (ValueError,TypeError):status,payload=400,{"ok":False,"error":{"code":"INVALID_JSON","message":"Invalid request"}}
         except Exception:status,payload=500,{"ok":False,"error":{"code":"INTERNAL","message":"Request failed"}}
-        data=payload if isinstance(payload,bytes) else canonical(payload).encode()
-        headers=PDF_HEADERS if isinstance(payload,bytes) else {'content-type':'application/json'}
+        data=payload.pdf if isinstance(payload,CertificateDownload) else canonical(payload).encode()
+        headers=payload.headers() if isinstance(payload,CertificateDownload) else {'content-type':'application/json'}
         self.send_response(status)
         for name,value in headers.items():self.send_header(name,value)
         self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)

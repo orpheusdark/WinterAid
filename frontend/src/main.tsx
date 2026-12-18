@@ -81,6 +81,7 @@ function App(){
   const [view,setView]=useState('Overview');
   const [donationFocus,setDonationFocus]=useState<string>();
   const [trackingId,setTrackingId]=useState<string|null>(null);
+  const promptedHandovers=useRef(new Set<string>());
   const [handledDeliveryAlerts,setHandledDeliveryAlerts]=useState<string[]>([]);
   const [announcementFocus,setAnnouncementFocus]=useState(0);
   function openNotifications(){setAnnouncementFocus(value=>value+1);setView('Messages')}
@@ -135,7 +136,10 @@ function App(){
     if(authentication.current!==(token||actor)||selectedCampaign.current!==campaign)return;
     const url=URL.createObjectURL(pdf);
     const link=document.createElement('a');
-    link.href=url;link.download='winteraid-contribution-certificate.pdf';
+    const encodedName=/filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('Content-Disposition')??'')?.[1];
+    let filename='WinterAid Certificate.pdf';
+    try{if(encodedName)filename=decodeURIComponent(encodedName)}catch{/* Keep the default if the header is malformed. */}
+    link.href=url;link.download=filename;
     document.body.append(link);
     link.click();link.remove();
     window.setTimeout(()=>URL.revokeObjectURL(url),60000);
@@ -192,13 +196,32 @@ function App(){
   function submitForm(e:React.FormEvent<HTMLFormElement>,name:string,shape:(f:FormData)=>CommandBody){
     e.preventDefault();void command(name,shape(new FormData(e.currentTarget)));
   }
+  const needsFastHandoverUpdates=!!data&&['SHELTER','VOLUNTEER'].includes(data.member.role)&&data.tasks.some(task=>
+    (task.status==='PICKED_UP'||task.status==='ARRIVED')&&
+    (data.member.role==='SHELTER'||task.volunteerSub===data.member.sub));
+  useEffect(()=>{
+    if(!data||busy)return;
+    const member=data.member;
+    for(const task of data.tasks){
+      const shelterReady=member.role==='SHELTER'&&(task.handoverVerifiedAt||task.handoverCode||task.handoverQrToken);
+      const volunteerReady=member.role==='VOLUNTEER'&&task.volunteerSub===member.sub&&!task.handoverVerifiedAt;
+      if(task.status!=='ARRIVED'||!task.verificationRequired||!(shelterReady||volunteerReady))continue;
+      const reset=task.history?.filter(event=>event.action==='reset_handover').at(-1)?.timestamp;
+      const version=task.handoverVerifiedAt??reset??0;
+      const key=JSON.stringify([campaign,member.sub,task.id,version,!!task.handoverVerifiedAt]);
+      if(promptedHandovers.current.has(key)||trackingId&&trackingId!==task.id)continue;
+      promptedHandovers.current.add(key);
+      setTrackingId(task.id);setView('Deliveries');
+      break;
+    }
+  },[data,busy,campaign,trackingId]);
   useEffect(()=>{
     if(!enabled||busy)return;
     const check=()=>{if(document.visibilityState==='visible'&&navigator.onLine)void refresh(false)};
-    const timer=setInterval(check,data?.member.role==='SHELTER'?15000:30000);
+    const timer=setInterval(check,needsFastHandoverUpdates?6000:data?.member.role==='SHELTER'?15000:30000);
     document.addEventListener('visibilitychange',check);
     return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check)};
-  },[enabled,actor,token,busy,campaign,data?.member.role]);
+  },[enabled,actor,token,busy,campaign,data?.member.role,needsFastHandoverUpdates]);
   if(!authReady)return <main className="loading-page"><Logo/><p>Getting things ready…</p></main>;
   if(!enabled)return <Auth onAuthenticated={setSession}/>;
   const member=data?.member;

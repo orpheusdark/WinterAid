@@ -6,7 +6,7 @@ from photos import S3Photos
 from identity import CognitoIdentity
 from maps import AmazonMaps,DynamoMapCache
 from campaigns import Campaigns,DynamoCampaignRepository
-from certificates import PDF_HEADERS
+from certificates import CertificateDownload
 
 def dispatch(service,actor,method,path,headers,body):
     if method=="GET" and path=="/health": return 200,{"ok":True,"service":"WinterAid"}
@@ -94,6 +94,6 @@ def handler(event,context):
     except Exception as e:
         print(json.dumps({"event":"request_failed","type":type(e).__name__,"requestId":getattr(context,"aws_request_id","unknown")}))
         status,payload=500,{"ok":False,"error":{"code":"INTERNAL","message":"Request failed; retry safely"}}
-    if isinstance(payload,bytes):
-        return {'statusCode':status,'headers':PDF_HEADERS,'isBase64Encoded':True,'body':base64.b64encode(payload).decode('ascii')}
+    if isinstance(payload,CertificateDownload):
+        return {'statusCode':status,'headers':payload.headers(),'isBase64Encoded':True,'body':base64.b64encode(payload.pdf).decode('ascii')}
     return {"statusCode":status,"headers":{"content-type":"application/json"},"body":canonical(payload)}

@@ -184,7 +184,10 @@ class Service:
         return {'room':room,'messages':page,'olderCursor':str(page[0]['sequence']) if len(messages)>50 else None}
     def task_view(self,rows,task,member):
         view=copy.deepcopy(task)
-        if not (member['role']=='SHELTER' and member.get('shelterId')==task['shelterId'] and task['status']=='ARRIVED' and not task.get('handoverVerifiedAt')):view.pop('handoverCode',None)
+        view['handoverQrAvailable']=bool(task.get('handoverQrToken'))
+        if not (member['role']=='SHELTER' and member.get('shelterId')==task['shelterId'] and task['status']=='ARRIVED' and not task.get('handoverVerifiedAt')):
+            view.pop('handoverCode',None)
+            view.pop('handoverQrToken',None)
         if member['role']!='COORDINATOR':
             view.pop('handoverResets',None)
             for part in view.get('donations',[]):part.pop('donorSub',None)
@@ -201,7 +204,7 @@ class Service:
         guard(m and m.get("active"),403,"FORBIDDEN","No active campaign membership")
         return m
     def contribution_certificate(self,actor):
-        from certificates import ContributionCertificate,UnsupportedCertificateText,render_certificate
+        from certificates import CertificateDownload,ContributionCertificate,UnsupportedCertificateText,render_certificate
 
         rows=self.store.snapshot()
         member=self.member(rows,actor)
@@ -219,7 +222,7 @@ class Service:
         certificate=ContributionCertificate(name,campaign_name,role,
             len({award.get('pledgeId',award['taskId']) for award in awards}),sum(award['quantity'] for award in awards),
             min(dates),max(dates),reference,campaign.get('mode')!='LIVE')
-        try:return render_certificate(certificate)
+        try:return CertificateDownload(render_certificate(certificate),name)
         except UnsupportedCertificateText as error:
             raise ApiError(422,'CERTIFICATE_TEXT_UNSUPPORTED','This name contains characters the current certificate fonts cannot print. Contact WinterAid Support for help.') from error
     def overview(self,actor):
@@ -236,6 +239,7 @@ class Service:
                  'centerId': task['centerId'], 'status': task['status']}
                 for task in sorted(tasks, key=lambda item: (item.get('trackingStartedAt', 0), item['id']), reverse=True)
                 if task.get('trackingStartedAt') and task['status'] not in {'COMPLETED', 'CANCELLED'}
+                and not (task['status']=='ARRIVED' and task.get('verificationRequired'))
                 and f"DELIVERY_ALERT_READ#{actor}#{task['id']}" not in rows
             ]
         pledge_views=[]
@@ -675,15 +679,23 @@ class Service:
                     reason=text_field(b.get('reason'),'Reason for reset',10,300)
                     t['handoverResets']=[*t.get('handoverResets',[]),{'reason':reason,'actorSub':actor,'timestamp':int(time.time()*1000)}][-10:]
 
-                    t.update(handoverCode=str(secrets.randbelow(1000000)).zfill(6),handoverFailures=0)
+                    t.update(self.handover_challenge())
                 else:
                     guard(t['volunteerSub']==actor,403,'FORBIDDEN','Not your delivery')
-                    guard(int(t.get('handoverFailures',0))<5,429,'HANDOVER_LOCKED','Ask the coordinator to reset the handover code after five failed attempts')
-                    code=b.get('code');guard(isinstance(code,str) and bool(re.fullmatch(r'[0-9]{6}',code)),message='Enter the six-digit code shown to the shelter')
-                    if not secrets.compare_digest(t.get('handoverCode',''),code):
+                    guard(int(t.get('handoverFailures',0))<5,429,'HANDOVER_LOCKED','Ask the coordinator to reset handover verification after five failed attempts')
+                    code,token=b.get('code'),b.get('qrToken')
+                    if token is not None:
+                        guard(code is None and isinstance(token,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{43}',token)),message='Scan the QR shown to the shelter for this delivery')
+                        expected,provided=t.get('handoverQrToken'),token
+                    else:
+                        guard(isinstance(code,str) and bool(re.fullmatch(r'[0-9]{6}',code)),message='Enter the six-digit code shown to the shelter')
+                        expected,provided=t.get('handoverCode'),code
+                    if not expected or not secrets.compare_digest(expected,provided):
                         t['handoverFailures']=int(t.get('handoverFailures',0))+1
-                        return {'TASK#'+t['id']:t},{'message':'Code did not match. '+str(5-t['handoverFailures'])+' attempts remain.','verified':False}
-                    t['handoverVerifiedAt']=int(time.time()*1000);t.pop('handoverCode',None)
+                        return {'TASK#'+t['id']:t},{'message':'Handover credential did not match. '+str(5-t['handoverFailures'])+' attempts remain.','verified':False}
+                    t['handoverVerifiedAt']=int(time.time()*1000)
+                    t.pop('handoverCode',None)
+                    t.pop('handoverQrToken',None)
             else:
                 guard(m["shelterId"]==t["shelterId"],403,"FORBIDDEN","Not your shelter")
                 guard(qty(b.get("confirmedQty"))==q and need(r)>=q and r["committed"]>=q,409,"INVALID_STATE","Exact receipt cannot be confirmed; coordinator review required")
@@ -691,7 +703,7 @@ class Service:
                 s["inTransit"]-=q;s["delivered"]+=q;r["committed"]-=q;r["received"]+=q;t["completedAt"]=int(time.time()*1000);changes.update({"STOCK#"+s["id"]:s,"REQ#"+r["id"]:r})
             t['status']=next_state
             now=int(time.time()*1000)
-            if action=='arrive' and t.get('verificationRequired'):t.update(handoverCode=str(secrets.randbelow(1000000)).zfill(6),handoverFailures=0)
+            if action=='arrive' and t.get('verificationRequired'):t.update(self.handover_challenge())
             if action=='pickup':t['pickedUpAt']=now
             if action=='arrive':t['arrivedAt']=now
             if action=='claim':t['claimedAt']=now
@@ -710,12 +722,17 @@ class Service:
                             changes['OUTBOX#'+notice_id]={'id':notice_id,'recipientSub':donor['sub'],'recipientEmail':donor['email'],'kind':'DELIVERY_CONFIRMED','quantity':amount,'status':'PENDING','createdAt':int(time.time()*1000)}
                     donation_ok(p);changes[key]=p
             self.delivery_updates(rows,changes,t,action,identity)
-            inventory_ok(s);changes["TASK#"+t["id"]]=t; return changes,{"message":"Handover verified. The shelter can now confirm receipt." if action=="verify_handover" else "New handover code issued to the shelter" if action=="reset_handover" else t["status"].replace("_"," ").title(),"task":self.task_view(rows,t,m)}
+            inventory_ok(s);changes["TASK#"+t["id"]]=t; return changes,{"message":"Handover verified. The shelter can now confirm receipt." if action=="verify_handover" else "New handover credentials issued to the shelter" if action=="reset_handover" else t["status"].replace("_"," ").title(),"task":self.task_view(rows,t,m)}
         raise ApiError(404,"NOT_FOUND","Unknown command")
+
+    @staticmethod
+    def handover_challenge():
+        return {'handoverCode':str(secrets.randbelow(1000000)).zfill(6),
+                'handoverQrToken':secrets.token_urlsafe(32),'handoverFailures':0}
 
     def delivery_updates(self,rows,changes,task,action,operation):
         # Updates are written in the same transaction as custody and idempotency.
-        messages={'verify_handover':'The volunteer verified the recipient handover code. Shelter receipt confirmation is still required.','reset_handover':'The coordinator reset the recipient handover code.','claim':'A volunteer claimed a delivery.','release':'An uncollected delivery was released for another volunteer.',
+        messages={'verify_handover':'The volunteer verified the in-person handover. Shelter receipt confirmation is still required.','reset_handover':'The coordinator reset the recipient handover credentials.','claim':'A volunteer claimed a delivery.','release':'An uncollected delivery was released for another volunteer.',
             'pickup':'The coordinator confirmed physical pickup. The delivery is in transit.',
             'arrive':'The volunteer marked arrival. The shelter still needs to confirm receipt.',
             'confirm':'The shelter confirmed receipt. The delivery is completed.',

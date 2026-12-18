@@ -70,7 +70,7 @@ const topThreeBoard=renderToStaticMarkup(React.createElement(Leaderboard,{data:{
   {...donorRow,rank:3,name:'Third R.',points:10},{...donorRow,rank:4,name:'Fourth R.',points:1}
 ]}}}));
 assert(topThreeBoard.includes('podium-three-places')&&topThreeBoard.includes('start="4"'));
-assert(!profilePoints.includes('class="leaderboard-avatar"')&&profilePoints.includes('Verified activity'));
+assert(!profilePoints.includes('class="leaderboard-avatar"')&&profilePoints.includes('Contribution calendar'));
 const coordinatorBoard=renderToStaticMarkup(React.createElement(Leaderboard,{data:{...rewards,role:'COORDINATOR',eligible:false}}));
 assert(coordinatorBoard.includes('Donors')&&coordinatorBoard.includes('Volunteers'));
 const volunteerPoints=renderToStaticMarkup(React.createElement(Rewards,{data:{...rewards,role:'VOLUNTEER',points:13,completedDeliveries:1,badge:'First delivery'},busy:false,command:props.command}));

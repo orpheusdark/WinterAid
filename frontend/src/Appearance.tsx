@@ -22,15 +22,6 @@ function useThemePreference(){
   return [theme,change] as const;
 }
 
-export function ThemeControl(){
-  const [theme,change]=useThemePreference();
-  return <label className="theme-control">Color theme
-    <select value={theme} onChange={event=>change(event.target.value as Theme)}>
-      <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-    </select>
-  </label>;
-}
-
 export function NavbarTheme(){
   const [theme,change]=useThemePreference();
   const menu=useRef<HTMLDetailsElement>(null);

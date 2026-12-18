@@ -147,24 +147,56 @@ try{
 
   await role('demo-volunteer-one','Volunteer home');await nav('Deliveries');await openShelterDelivery(deliveryTitle);
   await click('dialog button','I have arrived');await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='At the handover point'`);
-  await click('dialog [aria-label="Close details"]');
-  await role('demo-shelter-x','Shelter home');
-  await refresh();
-  await waitFor(`!!document.querySelector('dialog[open] .incoming-delivery-content')`);
-  const announced=await evaluate(`document.querySelector('.alert-delivery-reference').textContent.trim()`);
-  await click('dialog button','Open delivery tracking');
-  await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(announced)}`);
-  if(announced!==deliveryTitle){
+  if(process.env.WINTERAID_TEST_HANDOVER_QR==='1'){
+    await waitFor(`document.querySelector('dialog .qr-handover')?.textContent.includes('Scan shelter QR')`);
     await click('dialog [aria-label="Close details"]');
-    for(let attempt=0;attempt<12&&!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`);attempt++){
-      const next=await evaluate(`document.querySelector('.alert-delivery-reference')?.textContent.trim()`);
-      if(next===deliveryTitle){await click('dialog button','Open delivery tracking');break}
-      if(next)await click('dialog button','Dismiss');
-      await delay(100);
+    await set('select[aria-label="Demo role"]','demo-shelter-x');
+    await waitFor(`!!document.querySelector('dialog[open] .handover-qr svg')`);
+    assert.equal(await evaluate('document.querySelector("dialog h2").textContent'),deliveryTitle);
+    const svg=await evaluate("document.querySelector('.handover-qr svg').outerHTML");
+    const picture=svg.includes('xmlns=')?svg:svg.replace('<svg','<svg xmlns="http://www.w3.org/2000/svg"');
+    await call('Page.reload');
+    await contains('Campaign home');
+    await set('select[aria-label="Demo role"]','demo-volunteer-one');
+    await waitFor(`document.querySelector('dialog .qr-handover')?.textContent.includes('Scan shelter QR')`);
+    await evaluate(`(()=>{
+      navigator.mediaDevices.getUserMedia=async()=>{
+        const image=new Image();image.src='data:image/svg+xml,'+encodeURIComponent(${quote(picture)});await image.decode();
+        const canvas=document.createElement('canvas');canvas.width=400;canvas.height=400;
+        const context=canvas.getContext('2d');const stream=canvas.captureStream(8);
+        const timer=setInterval(()=>{
+          if(!stream.active){clearInterval(timer);return}
+          context.fillStyle='white';context.fillRect(0,0,400,400);context.drawImage(image,52,52,296,296);
+        },100);
+        return stream;
+      };
+    })()`);
+    await click('dialog button','Scan shelter QR');
+    await waitFor(`document.querySelector('dialog[open] .verified-label')?.textContent.includes('handover verified')`);
+    await click('dialog [aria-label="Close details"]');
+    await set('select[aria-label="Demo role"]','demo-shelter-x');
+    await waitFor(`document.querySelector('dialog[open] .verified-label')?.textContent.includes('handover verified')`);
+    console.log('PASS: the actual QR decoder verifies a scanned shelter credential, both handover drawers open automatically, and the shelter can confirm separately.');
+  }else{
+    await click('dialog [aria-label="Close details"]');
+    await role('demo-shelter-x','Shelter home');
+    await refresh();
+    await waitFor(`!!document.querySelector('dialog[open] .incoming-delivery-content')`);
+    const announced=await evaluate(`document.querySelector('.alert-delivery-reference').textContent.trim()`);
+    await click('dialog button','Open delivery tracking');
+    await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(announced)}`);
+    if(announced!==deliveryTitle){
+      await click('dialog [aria-label="Close details"]');
+      for(let attempt=0;attempt<12&&!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`);attempt++){
+        const next=await evaluate(`document.querySelector('.alert-delivery-reference')?.textContent.trim()`);
+        if(next===deliveryTitle){await click('dialog button','Open delivery tracking');break}
+        if(next)await click('dialog button','Dismiss');
+        await delay(100);
+      }
+      if(!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`))await openShelterDelivery(deliveryTitle);
     }
-    if(!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`))await openShelterDelivery(deliveryTitle);
+    await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(deliveryTitle)}`);
   }
-  await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(deliveryTitle)}`);
   assert.equal(await evaluate('document.querySelector("dialog h2").textContent'),deliveryTitle);
   await click('dialog button','Confirm exact receipt');await click('dialog button','Confirm receipt');
   await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='Receipt confirmed'`);
@@ -178,7 +210,7 @@ try{
   await click('.profile-certification button','Download certificate');
   let certificate;
   for(let attempt=0;attempt<70;attempt++){
-    certificate=await readFile(join(downloads,'winteraid-contribution-certificate.pdf')).catch(()=>undefined);
+    certificate=await readFile(join(downloads,'Volunteer 1 - WinterAid Certificate.pdf')).catch(()=>undefined);
     if(certificate)break;
     await delay(100);
   }
@@ -196,7 +228,9 @@ try{
   await set('.board-controls input','NoMatchingDonor');
   await contains('No visible contributors match');
   await click('summary[aria-label="Account menu"]');await click('.account-popover button','Profile and preferences');
-  await contains('Verified activity');
+  await contains('Contribution calendar');
+  await waitFor(`!!document.querySelector('select[aria-label="Contribution year"]')&&!!document.querySelector('.contribution-grid [title]')`);
+  assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth&&document.querySelector('.contribution-grid').textContent.includes('Dec')`));
   assert(!await evaluate(`document.body.innerText.includes('Seasonal snowfall')`),'Snowfall should use the developer default without a user control');
   await click('.topbar-theme summary');await click('.theme-popover button','Dark');
   await waitFor(`document.documentElement.dataset.color==='dark'`);
@@ -250,6 +284,7 @@ try{
     await set('input[type="password"]','Synthetic-Password-1');
     await click('.password-field button','Show');
     assert.equal(await evaluate(`document.querySelector('.password-field input').type`),'text');
+    assert(!await evaluate(`document.querySelector('.auth-card')?.textContent.includes('Color theme')`));
     await click('.auth-submit','Sign in');await contains('Incorrect email or password.');
     await click('.auth-tabs button','Create account');
     await set('input[autocomplete="name"]','Browser Tester');

@@ -1,5 +1,4 @@
 import {SeasonalSnowfall} from './SeasonalSnowfall';
-import {ThemeControl} from './Appearance';
 import {useEffect,useRef,useState} from 'react';
 import type React from 'react';
 import {Logo} from './Brand';
@@ -67,7 +66,6 @@ export function Auth({onAuthenticated}:{onAuthenticated:(session:Session)=>void}
       </form>
       {step==='confirm'&&<button className="text-button" disabled={busy} onClick={resend}>Resend verification code</button>}
       {step!=='login'&&step!=='signup'&&<button className="text-button" disabled={busy} onClick={()=>go('login')}>Back to sign in</button>}
-      <div className="auth-preferences"><ThemeControl/></div>
     </div><footer>WinterAid · Community winter relief</footer></section>
   </main>
 }

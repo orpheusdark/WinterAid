@@ -4,14 +4,10 @@ from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
+from unicodedata import category, normalize
+from urllib.parse import quote
 
 
-PDF_HEADERS = {
-    'content-type': 'application/pdf',
-    'content-disposition': 'attachment; filename="winteraid-contribution-certificate.pdf"',
-    'cache-control': 'private, no-store',
-    'x-content-type-options': 'nosniff',
-}
 FONT_DIRECTORY = Path(__file__).with_name('certificate_fonts')
 FACES = ('NotoSans', 'NotoSansDevanagari', 'NotoSansGujarati')
 RENDER_LOCK = Lock()
@@ -34,6 +30,28 @@ class ContributionCertificate:
     practice: bool
 
 
+@dataclass(frozen=True)
+class CertificateDownload:
+    pdf: bytes
+    name: str
+
+    def headers(self):
+        safe_name=''.join(' ' if category(char).startswith('C') or char in '<>:"/\\|?*' else char
+                          for char in normalize('NFC', self.name))
+        safe_name=' '.join(safe_name.split()).strip(' .')[:80].rstrip(' .')
+        filename=f'{safe_name} - WinterAid Certificate.pdf' if safe_name else 'WinterAid Certificate.pdf'
+        return {'content-type':'application/pdf',
+                'content-disposition':f'attachment; filename="WinterAid Certificate.pdf"; filename*=UTF-8\'\'{quote(filename,safe="")}',
+                'cache-control':'private, no-store','x-content-type-options':'nosniff'}
+
+
+def _season(month):
+    if month in (12,1,2):return 'Winter','#F7FAFB','#276079','#B6D5E3'
+    if month in (3,4,5):return 'Spring','#FCFAF7','#56764B','#D4DFC8'
+    if month in (6,7,8):return 'Summer','#FDF9ED','#976822','#EDD49A'
+    return 'Autumn','#FBF6EF','#97593C','#E4C7B4'
+
+
 def _date(millis):
     return datetime.fromtimestamp(millis / 1000, tz=timezone.utc).strftime('%d %b %Y')
 
@@ -54,6 +72,8 @@ def _render_certificate(record):
     for face in FACES:
         if face not in pdfmetrics.getRegisteredFontNames():
             pdfmetrics.registerFont(TTFont(face, str(FONT_DIRECTORY / f'{face}-Regular.ttf')))
+    if 'Allura' not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont('Allura',str(FONT_DIRECTORY/'Allura-Regular.ttf')))
 
     output = BytesIO()
     width, height = landscape(A4)
@@ -63,6 +83,8 @@ def _render_certificate(record):
     canvas.setSubject('Campaign contributions with shelter-confirmed receipts')
     center = width / 2
     pine, ink, muted, gold = map(HexColor, ('#185C4D', '#182421', '#52645F', '#AC8037'))
+    season,paper,season_ink,season_detail=_season(datetime.now(timezone.utc).month)
+    accent=HexColor(season_ink)
 
     def plain(text, y, size, color=ink, font='Helvetica', x=center):
         canvas.setFont(font, size)
@@ -109,16 +131,37 @@ def _render_certificate(record):
             x += length
         canvas.addLiteral('EMC')
 
-    canvas.setFillColor(HexColor('#FAF8F3'))
+    def corner_motif(x,y,size):
+        canvas.saveState()
+        canvas.translate(x,y)
+        canvas.setStrokeColor(HexColor(season_detail))
+        canvas.setLineWidth(.9)
+        if season in ('Winter','Summer'):
+            for _ in range(6 if season=='Winter' else 8):
+                canvas.line(0,0 if season=='Winter' else size*.58,0,size)
+                if season=='Winter':
+                    canvas.lines(((0,size*.54,-size*.22,size*.76),(0,size*.54,size*.22,size*.76)))
+                canvas.rotate(60 if season=='Winter' else 45)
+            if season=='Summer':canvas.circle(0,0,size*.42,stroke=1,fill=0)
+        else:
+            for _ in range(5):
+                canvas.ellipse(-size*.21,size*.18,size*.21,size,stroke=1,fill=0)
+                canvas.rotate(72)
+        canvas.restoreState()
+
+    canvas.setFillColor(HexColor(paper))
     canvas.rect(0, 0, width, height, stroke=0, fill=1)
-    canvas.setStrokeColor(pine)
-    canvas.setLineWidth(2)
-    canvas.rect(24, 24, width-48, height-48, stroke=1, fill=0)
+    canvas.setStrokeColor(accent)
+    canvas.setLineWidth(2.2)
+    canvas.rect(21, 21, width-42, height-42, stroke=1, fill=0)
     canvas.setStrokeColor(gold)
     canvas.setLineWidth(.65)
     canvas.rect(31, 31, width-62, height-62, stroke=1, fill=0)
     canvas.setStrokeColor(HexColor('#D5C59C'))
-    canvas.line(center-214, 263, center+214, 263)
+    canvas.line(center-218, 249, center+218, 249)
+    for x in (68,width-68):
+        for y in (73,height-73):corner_motif(x,y,22)
+        corner_motif(x,center*.72,12)
 
     # WinterAid mark, drawn from the existing brand geometry at print resolution.
     canvas.saveState()
@@ -142,27 +185,34 @@ def _render_certificate(record):
     canvas.line(25, 33, 39, 33)
     canvas.restoreState()
 
-    plain('WinterAid', 481, 20, pine, 'Helvetica-Bold')
-    plain('CERTIFICATE OF CONTRIBUTION', 429, 23, pine, 'Helvetica-Bold')
-    plain('Presented to', 390, 13, muted)
-    personal_text(record.name, 338, 40)
-    plain('In recognition of shelter-confirmed relief contributions to', 303, 13, muted)
-    personal_text(record.campaign, 277, 18, pine)
+    plain(f'WinterAid  /  {season} edition', 480, 13, pine, 'Helvetica-Bold')
+    plain('Certificate', 421, 55, accent, 'Times-Roman')
+    plain('OF CONTRIBUTION', 394, 15, pine, 'Helvetica-Bold')
+    plain('Presented to', 361, 13, muted, 'Times-Italic')
+    personal_text(record.name, 310, 42)
+    plain('In recognition of shelter-confirmed relief contributions to', 279, 13, muted)
+    personal_text(record.campaign, 255, 17, pine)
 
     donor = record.role == 'DONOR'
     count_label = ('DONATION' if donor else 'DELIVERY') if record.contributions == 1 else ('DONATIONS' if donor else 'DELIVERIES')
     for x, count, label in ((center-132, record.contributions, 'CONFIRMED '+count_label),
                             (center+132, record.units, 'UNITS DELIVERED' if donor else 'UNITS CARRIED')):
-        plain(f'{count:,}', 218, 26, pine, 'Helvetica-Bold', x)
-        plain(label, 195, 10, muted, 'Helvetica-Bold', x)
+        plain(f'{count:,}', 208, 26, pine, 'Helvetica-Bold', x)
+        plain(label, 186, 10, muted, 'Helvetica-Bold', x)
 
     first, last = _date(record.first_receipt_ms), _date(record.last_receipt_ms)
     period = first if first == last else f'{first} to {last}'
-    plain(f'Shelter confirmation dates (UTC)   {period}', 147, 11, muted)
-    plain('Thank you for helping bring warmth where it is needed.', 113, 13, ink, 'Helvetica-Oblique')
-    plain(f'WinterAid {"donor" if donor else "volunteer"} recognition   |   Record reference {record.reference}', 71, 9, muted)
+    plain(f'Shelter confirmation dates (UTC)   {period}', 153, 11, muted)
+    plain('Thank you for helping bring warmth where it is needed.', 128, 13, ink, 'Times-Italic')
+    reference_x, signature_x = center-182, center+182
+    plain(f'WinterAid {"donor" if donor else "volunteer"} recognition', 81, 10, pine, 'Helvetica-Bold', reference_x)
+    plain(f'Record reference {record.reference}', 62, 8, muted, x=reference_x)
+    plain('codexora', 77, 32, ink, 'Allura', signature_x)
+    canvas.setStrokeColor(gold)
+    canvas.line(signature_x-64, 70, signature_x+64, 70)
+    plain('Director', 53, 10, pine, 'Helvetica-Bold', signature_x)
     if record.practice:
-        plain('PRACTICE CAMPAIGN', 48, 9, gold, 'Helvetica-Bold')
+        plain('PRACTICE CAMPAIGN', 45, 9, muted, 'Helvetica-Bold')
     canvas.showPage()
     canvas.save()
     return output.getvalue()
