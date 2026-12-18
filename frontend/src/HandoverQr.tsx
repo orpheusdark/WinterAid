@@ -60,10 +60,10 @@ export function HandoverPanel({task,role,busy,command}:{task:Task;role:string;bu
   useEffect(()=>{if(locked||task.handoverVerifiedAt)setScanning(false)},[locked,task.handoverVerifiedAt]);
   if(task.handoverVerifiedAt)return <p className="verified-label" role="status">✓ In-person handover verified</p>;
   if(role==='SHELTER')return <section className="handover-code qr-handover" aria-label="Share in-person handover credentials">
-    <h3>Show the volunteer this QR</h3>
-    <p>Count the goods first, then let the assigned volunteer scan your screen.</p>
+    <h3>{task.handoverQrToken?'Show the volunteer this QR':'Show the volunteer the handover code'}</h3>
+    <p>{task.handoverQrToken?'Count the goods first, then let the assigned volunteer scan your screen.':'Count the goods first, then share this code with the assigned volunteer.'}</p>
     {task.handoverQrToken&&<div className="handover-qr"><QRCode size={186} value={`${prefix}${task.id}:${task.handoverQrToken}`} title="One-time handover QR. A six-digit alternative appears below."/></div>}
-    {task.handoverCode&&<div><p>Six-digit fallback</p><strong className="handover-fallback">{task.handoverCode}</strong></div>}
+    {task.handoverCode&&<div><p>{task.handoverQrToken?'Six-digit fallback':'Six-digit handover code'}</p><strong className="handover-fallback">{task.handoverCode}</strong></div>}
     {locked&&<p className="danger-text" role="status">Verification is locked. Ask the coordinator to issue new credentials.</p>}
   </section>;
   return <section className="panel qr-handover" aria-label="Verify in-person handover">
