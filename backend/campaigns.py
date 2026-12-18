@@ -122,7 +122,9 @@ class DynamoCampaignRepository:
         except ClientError as exc:
             if exc.response['Error']['Code'] in {'TransactionCanceledException','TransactionConflictException'}:
                 existing=self.meta(cid)
-                if existing and existing.get('creationHash')==meta['creationHash']:return
+                if existing:
+                    guard(existing.get('creationHash')==meta['creationHash'],409,'KEY_REUSED','Use a new key for a different campaign')
+                    return
                 raise ApiError(409,'CONFLICT','Campaign changed; retry creation') from exc
             raise
 
@@ -139,4 +141,8 @@ class MemoryCampaignRepository:
         return DynamoCampaignRepository.public_center(center)
     def create(self,cid,meta,creator,worker,center):
         with self.lock:
-            if cid not in self.stores:self.stores[cid]=MemoryStore({'META':meta,'MEMBER#'+creator['sub']:creator,'MEMBER#'+worker['sub']:worker,'CENTER#'+center['id']:center})
+            existing=self.meta(cid)
+            if existing:
+                guard(existing.get('creationHash')==meta['creationHash'],409,'KEY_REUSED','Use a new key for a different campaign')
+                return
+            self.stores[cid]=MemoryStore({'META':meta,'MEMBER#'+creator['sub']:creator,'MEMBER#'+worker['sub']:worker,'CENTER#'+center['id']:center})

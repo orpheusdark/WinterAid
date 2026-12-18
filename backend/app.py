@@ -35,6 +35,10 @@ def dispatch(service,actor,method,path,headers,body):
         cursor=int(match.group(2)) if match.group(2) is not None else None
         return 200,{'ok':True,'data':service.audit(actor,match.group(1)=='inventory',cursor)}
     if method=="GET" and route=="/plans/preview": return 200,{"ok":True,"data":service.preview(actor)}
+    if method=='GET' and route.startswith('/plans/preview/'):
+        match=re.fullmatch(r'/plans/preview/([0-9]{1,2})',route)
+        guard(match,400,'INVALID_REQUEST','A bounded allocation must use 1 to 20 units')
+        return 200,{'ok':True,'data':service.preview(actor,int(match.group(1)))}
     if method=="GET" and route=="/plans/repair": return 200,{"ok":True,"data":service.repair_preview(actor)}
     if method=="POST" and route.startswith("/commands/"):
         action=route.split("/")[-1]

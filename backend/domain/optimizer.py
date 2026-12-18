@@ -12,7 +12,7 @@ class Edge:
     cap: int
     cost: int
 
-def optimize(stocks, requirements, distances):
+def optimize(stocks, requirements, distances, max_units=None):
     """stock/requirement dicts with id, sku, available/need, priority; distances keyed by (center,shelter)."""
     graph = {}
     refs = []
@@ -28,8 +28,9 @@ def optimize(stocks, requirements, distances):
         graph[a].append(e); graph[b].append(Edge(a,len(graph[a])-1,0,-cost))
         return e
     add("source","shortage",total,0)
+    add("source","allocation",total if max_units is None else max_units,0)
     for s in sorted(stocks,key=lambda s:s["id"]):
-        add("source","s:"+s["id"],s["available"],0)
+        add("allocation","s:"+s["id"],s["available"],0)
     for r in sorted(requirements,key=lambda r:r["id"]):
         rn="r:"+r["id"]
         add(rn,"sink",r["need"],0)
@@ -65,19 +66,22 @@ def optimize(stocks, requirements, distances):
             allocations.append({"stockId":s["id"],"requirementId":r["id"],"centerId":s["centerId"],"shelterId":r["shelterId"],"sku":s["sku"],"quantity":qty,"distanceM":d})
     return summarize(allocations,total)
 
-def greedy(stocks,requirements,distances):
+def greedy(stocks,requirements,distances,max_units=None):
     available={s["id"]:s["available"] for s in stocks}
+    total=sum(r['need'] for r in requirements)
+    capacity=total if max_units is None else max_units
     rank={"CRITICAL":0,"HIGH":1,"NORMAL":2}
     allocations=[]
     for r in sorted(requirements,key=lambda r:(rank[r["priority"]],r["id"])):
         remaining=r["need"]
         options=[(distances[(s["centerId"],r["shelterId"])],s) for s in stocks if s["sku"]==r["sku"] and (s["centerId"],r["shelterId"]) in distances]
         for d,s in sorted(options,key=lambda x:(x[0],x[1]["id"])):
-            qty=min(available[s["id"]],remaining)
+            qty=min(available[s["id"]],remaining,capacity)
             if qty:
                 allocations.append({"stockId":s["id"],"requirementId":r["id"],"centerId":s["centerId"],"shelterId":r["shelterId"],"sku":s["sku"],"quantity":qty,"distanceM":d})
                 available[s["id"]]-=qty; remaining-=qty
-    return summarize(allocations,sum(r["need"] for r in requirements))
+                capacity-=qty
+    return summarize(allocations,total)
 
 def summarize(allocations,total):
     allocated=sum(a["quantity"] for a in allocations)

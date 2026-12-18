@@ -31,6 +31,10 @@ def qty(value,minimum=1):
     guard(type(value) is int and minimum<=value<=10000,message="Quantity must be a whole number within range")
     return value
 
+def allocation_cap(value):
+    guard(value is None or type(value) is int and 1<=value<=20,message='A bounded allocation must use 1 to 20 units')
+    return value
+
 def text_field(value,name,minimum=1,maximum=160):
     guard(isinstance(value,str) and minimum<=len(value.strip())<=maximum,message=f"{name} must be {minimum} to {maximum} characters")
     return value.strip()
@@ -98,7 +102,7 @@ class Service:
         rows=self.store.snapshot();member=self.member(rows,actor)
         guard(isinstance(body,dict))
         purpose=body.get('purpose','donations')
-        guard(purpose in {'donations','avatars','campaign-covers'})
+        guard(isinstance(purpose,str) and purpose in {'donations','avatars','campaign-covers'})
         if purpose=='donations':require(member,'DONOR')
         if purpose=='campaign-covers':require(member,'COORDINATOR')
         guard(self.photos is not None,503,'PHOTOS_UNAVAILABLE','Photo uploads are not configured in this environment')
@@ -159,10 +163,15 @@ class Service:
         messages=sorted((m for m in values(rows,"MESSAGE#") if (m["recipientSub"]==actor and m["senderSub"] in allowed_peers) or (m["senderSub"]==actor and m["recipientSub"] in allowed_peers)),key=lambda m:(m["createdAt"],m["id"]))[-100:]
         announcements=self.visible_announcements(rows,member)
         rooms=team_rooms(rows,actor)
+        by_room={}
+        for message in values(rows,'CHAT#'):by_room.setdefault(message['roomKey'],[]).append(message)
         for room in rooms:
-            chat=[msg for msg in values(rows,'CHAT#') if msg['roomKey']==room['key']]
+            chat=by_room.get(room['key'],[])
             marker=rows.get('READ#'+actor+'#'+room['key'],{}).get('revision',0)
-            room.update(unread=sum(msg['senderSub']!=actor and msg['sequence']>marker for msg in chat),lastMessage=max(chat,key=lambda msg:msg['sequence'])['text'] if chat else '',lastSequence=max((msg['sequence'] for msg in chat),default=0))
+            latest=max(chat,key=lambda msg:msg['sequence'],default=None)
+            room.update(unread=sum(msg['senderSub']!=actor and msg['sequence']>marker for msg in chat),
+                        lastMessage=latest['text'] if latest else '',lastSequence=latest['sequence'] if latest else 0,
+                        lastMessageAt=latest['createdAt'] if latest else None)
         rooms.sort(key=lambda r:(-r['lastSequence'],r['title']))
         return {"contacts":contacts,"messages":messages,"rooms":rooms,"announcements":sorted(announcements,key=lambda a:not a['unread'])[:30],"unreadAnnouncements":sum(a['unread'] for a in announcements),"canAnnounce":member['role']=='COORDINATOR'}
     def chat(self,actor,kind,entity_id,before=None):
@@ -266,16 +275,17 @@ class Service:
         page=[{**self.audit_summary(event),'inventory':event.get('inventory',[]),'reference':event.get('reference')}
               for event in entries[:25]]
         return {'entries':page,'olderCursor':str(page[-1]['revision']) if len(entries)>25 else None}
-    def preview_data(self,rows):
+    def preview_data(self,rows,max_units=None):
         stocks=[{**s,"available":int(s["available"])} for s in values(rows,"STOCK#") if s["available"]>0]
         reqs=[{**r,"need":unallocated(r)} for r in values(rows,"REQ#") if unallocated(r)>0 and overcommit(r)==0]
         distances={(r["centerId"],r["shelterId"]):int(r["distanceM"]) for r in values(rows,"ROUTE#") if r["distanceM"]<=rows["META"]["radiusM"]}
         sources=sorted({r.get("source","COORDINATOR_ENTERED") for r in values(rows,"ROUTE#")})
-        result={"revision":int(rows["META"]["revision"]),"routeSource":" + ".join(sources) if sources else "NO_ROUTES","baseline":greedy(stocks,reqs,distances),"optimized":optimize(stocks,reqs,distances)}
+        result={"revision":int(rows["META"]["revision"]),"routeSource":" + ".join(sources) if sources else "NO_ROUTES","baseline":greedy(stocks,reqs,distances,max_units),"optimized":optimize(stocks,reqs,distances,max_units)}
+        if max_units is not None:result['maxUnits']=max_units
         result["digest"]=hashlib.sha256(canonical(result).encode()).hexdigest()
         return result
-    def preview(self,actor):
-        rows=self.store.snapshot(); require(self.member(rows,actor),"COORDINATOR"); return self.preview_data(rows)
+    def preview(self,actor,max_units=None):
+        rows=self.store.snapshot(); require(self.member(rows,actor),"COORDINATOR"); return self.preview_data(rows,allocation_cap(max_units))
     def repair_data(self,rows):
         releases=[]; holds=[]
         for r in sorted(values(rows,"REQ#"),key=lambda r:r["id"]):
@@ -312,10 +322,10 @@ class Service:
             movements=inventory_movements(rows,updates)
             if movements:
                 event['inventory']=movements
-                event['reference']=result.get('id') or body.get('id')
+                event['reference']=result.get('id') or body.get('id') or next((key.removeprefix('PLAN#') for key in updates if key.startswith('PLAN#')),None)
             updates["EVENT#"+str(event["timestamp"])+"#"+uuid.uuid4().hex]=event
             updates[opkey]={"hash":request_hash,"result":result,"generation":int(rows["META"].get("generation",0)),"expiresAt":int(time.time())+7*86400}
-            guard(len(updates)<=84,422,"PLAN_TOO_LARGE","Use a smaller allocation batch")
+            guard(len(updates)<=84,422,"PLAN_TOO_LARGE","For large allocations, generate a bounded plan of up to 20 units")
             try: self.store.commit(rows["META"]["revision"],updates);return result
             except Conflict:continue
         raise ApiError(409,"CONFLICT","The campaign changed; refresh and retry")
@@ -571,7 +581,7 @@ class Service:
         if action=="requirement":
             require(m,"SHELTER");guard(m.get("shelterId") and "SHELTER#"+m["shelterId"] in rows,409,"SHELTER_SETUP_REQUIRED","Ask a coordinator to link your account to a verified shelter")
             shelter=get(rows,"SHELTER#"+m["shelterId"]);sku=b.get("sku");priority=b.get("priority")
-            guard(shelter["verified"] and allowed_sku(rows,sku) and priority in PRIORITIES)
+            guard(shelter["verified"] and allowed_sku(rows,sku) and isinstance(priority,str) and priority in PRIORITIES)
             if rows['META'].get('mode')=='LIVE':guard(m.get('identityVerified') and m.get('contactVerified'),403,'VERIFICATION_REQUIRED','A coordinator must verify your identity and contact before you publish requirements')
             r={"id":identity,"shelterId":shelter["id"],"sku":sku,"priority":priority,"target":qty(b.get("qty")),"externalReceived":0,"received":0,"committed":0}
             return {"REQ#"+identity:r},{"id":identity,"message":"Requirement created"}
@@ -593,13 +603,13 @@ class Service:
                 row['cancelledAt']=int(time.time()*1000)
                 return {'REQ#'+row['id']:row},{'message':'Request cancelled'}
             target=qty(b.get('qty'));priority=b.get('priority')
-            guard(priority in PRIORITIES,message='Choose a valid request priority')
+            guard(isinstance(priority,str) and priority in PRIORITIES,message='Choose a valid request priority')
             guard(target>=row['received']+row['externalReceived']+row['committed'],409,'REQUEST_COMMITTED',
                   'Keep the target at or above the quantity already received or committed')
             row.update(target=target,priority=priority)
             return {'REQ#'+row['id']:row},{'message':'Request updated'}
         if action=="approve":
-            require(m,"COORDINATOR"); plan=self.preview_data(rows)
+            require(m,"COORDINATOR"); plan=self.preview_data(rows,allocation_cap(b.get('maxUnits')))
             guard(b.get("revision")==plan["revision"] and b.get("digest")==plan["digest"],409,"STALE_PLAN","Generate and review a fresh plan")
             allocations=plan["optimized"]["allocations"];guard(allocations,409,"EMPTY_PLAN","No feasible allocation")
             for a in allocations:

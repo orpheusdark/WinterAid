@@ -1,5 +1,6 @@
 import unittest
 import itertools, random
+from threading import Barrier
 from domain.optimizer import optimize
 from concurrent.futures import ThreadPoolExecutor
 from fixtures import fixture
@@ -16,6 +17,26 @@ class InitialTests(unittest.TestCase):
         p=self.svc.preview("demo-coordinator")
         self.assertEqual(p["baseline"]["allocated"],40)
         self.assertEqual(p["optimized"]["allocated"],80)
+    def test_bounded_preview_limits_the_committed_plan(self):
+        plan=self.svc.preview('demo-coordinator',20)
+        self.assertEqual((plan['optimized']['allocated'],plan['optimized']['unmet']),(20,60))
+        params={'revision':plan['revision'],'digest':plan['digest']}
+        with self.assertRaises(ApiError):self.cmd('coordinator','unbounded-key','approve',params)
+        self.cmd('coordinator','bounded-plan-key','approve',{**params,'maxUnits':20})
+        self.assertEqual(sum(row['reserved'] for key,row in self.store.snapshot().items() if key.startswith('STOCK#')),20)
+    def test_concurrent_replay_of_approval_returns_one_committed_operation(self):
+        plan=self.svc.preview('demo-coordinator')
+        body={'revision':plan['revision'],'digest':plan['digest']}
+        barrier=Barrier(2)
+        original=self.store.commit
+        def commit(revision,updates):
+            if revision==plan['revision']:barrier.wait(timeout=5)
+            original(revision,updates)
+        self.store.commit=commit
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:self.cmd('coordinator','same-approval-key','approve',body),range(2)))
+        self.assertEqual(results[0],results[1])
+        self.assertEqual([event['action'] for event in self.svc.audit('demo-coordinator',True)['entries']],['approve'])
     def test_pledge_receipt_idempotency(self):
         p=self.cmd("donor","pledge-key","pledge",{"centerId":"A","sku":"BLANKET","qty":12})
         self.assertEqual(self.store.snapshot()["STOCK#A#BLANKET"]["available"],40)
@@ -52,6 +73,15 @@ class InitialTests(unittest.TestCase):
         with self.assertRaises(ApiError):self.cmd("coordinator","pickup-key","pickup",{"id":t["id"],"confirmedQty":t["quantity"]})
     def test_negative_quantity(self):
         with self.assertRaises(ApiError):self.cmd("donor","invalid-key","pledge",{"centerId":"A","sku":"BLANKET","qty":-2})
+    def test_revise_and_cancel_preserves_outside_receipts(self):
+        request=self.cmd('shelter-x','new-request-key','requirement',{'sku':'BLANKET','qty':10,'priority':'HIGH'})['id']
+        self.cmd('shelter-x','outside-receipt-key','external',{'id':request,'qty':3})
+        with self.assertRaises(ApiError):self.cmd('shelter-x','invalid-edit-key','update_requirement',{'id':request,'qty':2,'priority':'NORMAL'})
+        self.cmd('shelter-x','edit-request-key','update_requirement',{'id':request,'qty':8,'priority':'CRITICAL'})
+        self.cmd('shelter-x','cancel-request-key','cancel_requirement',{'id':request})
+        row=next(r for r in self.svc.overview('demo-shelter-x')['requirements'] if r['id']==request)
+        self.assertEqual((row['target'],row['externalReceived'],row['need'],row['allocatable']),(8,3,0,0))
+        self.assertTrue(row['cancelledAt'])
     def test_priority_over_distance(self):
         stocks=[{"id":"a","centerId":"A","sku":"BLANKET","available":1}]
         reqs=[{"id":"x","shelterId":"X","sku":"BLANKET","need":1,"priority":"NORMAL"},
