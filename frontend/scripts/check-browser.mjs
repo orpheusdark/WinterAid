@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const origin=process.env.WINTERAID_BROWSER_URL||'http://127.0.0.1:5173';
+const chromium=process.env.WINTERAID_CHROMIUM||(process.platform==='win32'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':'chromium');
+const profile=await mkdtemp(join(tmpdir(),'winteraid-browser-'));
+const browser=spawn(chromium,['--headless=new','--no-first-run','--disable-extensions','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{windowsHide:true,stdio:['ignore','ignore','pipe']});
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+try{
+  const endpoint=await Promise.race([new Promise((resolve,reject)=>{
+    let log='';browser.stderr.on('data',data=>{log+=data;const match=log.match(/DevTools listening on (ws:\/\/[^\s]+)/);if(match)resolve(new URL(match[1]).host)});
+    browser.once('error',reject);browser.once('exit',()=>reject(new Error('Chromium exited before connecting')));
+  }),delay(10000).then(()=>{throw new Error('Chromium connection timed out')})]);
+  const targets=await (await fetch(`http://${endpoint}/json/list`)).json();
+  const socket=new WebSocket(targets.find(target=>target.type==='page').webSocketDebuggerUrl);
+  await once(socket,'open');
+  let id=0;const pending=new Map();
+  socket.addEventListener('message',event=>{
+    const response=JSON.parse(event.data);const request=pending.get(response.id);
+    if(!request)return;
+    pending.delete(response.id);
+    if(response.error)request.reject(new Error(response.error.message));else request.resolve(response.result);
+  });
+  socket.addEventListener('close',()=>{for(const request of pending.values())request.reject(new Error('Chromium connection closed'))});
+  const call=(method,params={})=>new Promise((resolve,reject)=>{
+    const key=++id;pending.set(key,{resolve,reject});socket.send(JSON.stringify({id:key,method,params}));
+  });
+  async function evaluate(expression){
+    const response=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+    if(response.exceptionDetails)throw new Error(response.exceptionDetails.exception?.description||'Browser evaluation failed');
+    return response.result.value;
+  }
+  async function waitFor(expression){
+    for(let attempt=0;attempt<100;attempt++){
+      if(await evaluate(expression))return;
+      await delay(100);
+    }
+    throw new Error(`Timed out waiting for ${expression}\n${await evaluate('document.body.innerText.slice(0,1200)')}`);
+  }
+  const contains=value=>waitFor(`document.body.innerText.includes(${JSON.stringify(value)})`);
+  const quote=value=>JSON.stringify(value);
+  const visible=(selector,name)=>`Array.from(document.querySelectorAll(${quote(selector)})).find(node=>node.getClientRects().length&&(!${quote(name||'')}||node.textContent.trim().includes(${quote(name||'')})))`;
+  async function click(selector,name){const match=visible(selector,name);await waitFor(`!!(${match})&&!(${match}).disabled`);await evaluate(`(${match}).click()`)}
+  async function set(selector,value){
+    const match=visible(selector);await waitFor(`!!(${match})`);
+    await evaluate(`(()=>{const node=${match}; Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),'value').set.call(node,${quote(value)});node.dispatchEvent(new Event(node.tagName==='SELECT'?'change':'input',{bubbles:true}))})()`);
+  }
+  const nav=name=>click('.mobile-nav button',name);
+  const role=async(actor,title)=>{await set('select[aria-label="Demo role"]',actor);await contains(title)};
+  const refresh=()=>evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
+  const suffix=Date.now().toString(36);
+
+  await call('Page.enable');
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  await call('Page.navigate',{url:origin});
+  await waitFor(`!document.querySelector('#app-launch')`);
+  await contains('Campaign home');
+
+  // The local demo API owns all records created by this test.
+  await click('.topbar-browse');await click('summary','Create a campaign');
+  await set('input[name="name"]','Browser check '+suffix);
+  await set('input[name="centerName"]','Collection point');
+  await set('textarea[name="centerAddress"]','Verified public drop-off address');
+  await click('input[name="centerChecked"]');
+  await click('.campaign-create button','Create campaign');
+  await waitFor(`document.querySelector('select[aria-label="Current campaign"]').value.startsWith('drive-')`);
+  await contains('Campaign home');
+  await set('select[aria-label="Current campaign"]','winter-demo');
+
+  await role('demo-donor','Your giving home');
+  await nav('Donate');
+  await set('.donation-composer select','BLANKET');
+  await set('.donation-composer input[type="text"],.donation-composer input:not([type])','Winter blanket '+suffix);
+  await set('.donation-composer textarea','Clean and ready to give at the checked collection center.');
+  await set('.donation-composer input[type="number"]','4');
+  await click('.composer-actions button','Continue');
+  await set('.donation-composer select','A');
+  await click('.composer-actions button','Continue');
+  await click('.composer-actions button','Post donation');
+  await contains('Donation posted');
+  await click('.posting-success button','View my donations');
+  await contains('Winter blanket '+suffix);
+
+  await role('demo-shelter-x','Shelter home');
+  await nav('Requests');
+  await click('.shelter-requests button','Create request');
+  await set('.new-request-form select[name="sku"]','BLANKET');
+  await set('.new-request-form select[name="priority"]','CRITICAL');
+  await set('.new-request-form input[name="qty"]','3');
+  await click('.new-request-form button','Submit request');
+  await contains('Critical');
+  await click('.request-card summary','Blanket');
+  await contains('Committed');
+  await click('.request-filters button','Fulfilled');
+  await contains('No requests match');
+
+  await role('demo-coordinator','Campaign home');
+  await nav('Intake');
+  await contains('Winter blanket '+suffix);
+  await set('.inline-form input[name="accepted"]','4');
+  await set('.inline-form input[name="rejected"]','1');
+  await click('.inline-form button','Verify receipt');await contains('Accepted and rejected units must total 4 or fewer.');
+  await set('.inline-form input[name="rejected"]','0');
+  await click('.inline-form button','Verify receipt');
+  await contains('Verified 4 items');
+  await nav('Home');await click('.role-action','Plan deliveries');
+  await click('.panel-head button','Generate plan');
+  await click('.approve button','Approve plan');
+  await contains('Allocation approved');
+
+  await role('demo-volunteer-one','Volunteer home');
+  await nav('Deliveries');
+  await waitFor(`Array.from(document.querySelectorAll('.delivery-order-card')).some(card=>card.textContent.includes('Shelter X'))`);
+  async function openShelterDelivery(title){
+    const search=title?.replace('Delivery ','')||'Shelter X';
+    const selector=`Array.from(document.querySelectorAll('.delivery-order-card')).find(card=>card.textContent.includes(${quote(search)}))`;
+    await waitFor(`!!(${selector})`);
+    await evaluate(`(${selector}).querySelector('.card-actions button').click()`);
+    await waitFor('!!document.querySelector("dialog[open].detail-drawer")');
+  }
+  await openShelterDelivery();
+  const deliveryTitle=await evaluate('document.querySelector("dialog h2").textContent');
+  await click('dialog .step-toggle','Delivery planned');
+  await click('dialog button','I can deliver this');
+  await click('dialog button','Confirm assignment');
+  await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='Volunteer assigned'`);
+  await click('dialog [aria-label="Close details"]');
+
+  await role('demo-coordinator','Campaign home');await nav('Deliveries');await openShelterDelivery(deliveryTitle);
+  assert.equal(await evaluate('document.querySelector("dialog h2").textContent'),deliveryTitle);
+  await click('dialog button','Verify physical pickup');
+  await click('dialog button','Confirm pickup');
+  await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='On the way'`);
+  await click('dialog [aria-label="Close details"]');
+
+  await role('demo-volunteer-one','Volunteer home');await nav('Deliveries');await openShelterDelivery(deliveryTitle);
+  await click('dialog button','I have arrived');await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='At the handover point'`);
+  await click('dialog [aria-label="Close details"]');
+  await role('demo-shelter-x','Shelter home');
+  await refresh();
+  await waitFor(`!!document.querySelector('dialog[open] .incoming-delivery-content')`);
+  const announced=await evaluate(`document.querySelector('.alert-delivery-reference').textContent.trim()`);
+  await click('dialog button','Open delivery tracking');
+  await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(announced)}`);
+  if(announced!==deliveryTitle){
+    await click('dialog [aria-label="Close details"]');
+    for(let attempt=0;attempt<12&&!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`);attempt++){
+      const next=await evaluate(`document.querySelector('.alert-delivery-reference')?.textContent.trim()`);
+      if(next===deliveryTitle){await click('dialog button','Open delivery tracking');break}
+      if(next)await click('dialog button','Dismiss');
+      await delay(100);
+    }
+    if(!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`))await openShelterDelivery(deliveryTitle);
+  }
+  await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(deliveryTitle)}`);
+  assert.equal(await evaluate('document.querySelector("dialog h2").textContent'),deliveryTitle);
+  await click('dialog button','Confirm exact receipt');await click('dialog button','Confirm receipt');
+  await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='Receipt confirmed'`);
+  await click('dialog [aria-label="Close details"]');
+
+  await role('demo-donor','Your giving home');await nav('Chats');
+  await click('.chat-list-row','Coordinator');
+  await waitFor('!!document.querySelector(".chat-thread-open")');
+  await set('.message-compose textarea','Browser test '+suffix);
+  await click('.message-compose button','Send');
+  await contains('Browser test '+suffix);
+  await click('.chat-back','All chats');
+  await click('[aria-label^="Notifications"]');await contains('Campaign announcements');
+  await nav('Profile');await contains('Donor leaderboard');
+  await set('.theme-control select','dark');await waitFor(`document.documentElement.dataset.color==='dark'`);
+  await call('Page.reload');await contains('Campaign home');
+  await waitFor(`document.documentElement.dataset.color==='dark'`);
+
+  console.log('PASS: campaign creation and switching, donation and intake, shelter requests, allocation, claim, pickup, tracking, receipt, messaging, profile and persisted theme at 390px.');
+  const authOrigin=process.env.WINTERAID_AUTH_BROWSER_URL;
+  if(authOrigin){
+    await call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+      if(location.origin!==${quote(authOrigin)})return;
+      const nativeFetch=window.fetch.bind(window);
+      window.testCognitoCalls=[];
+      window.fetch=(url,options)=>{
+        if(typeof url!=='string'||!url.startsWith('https://cognito-idp.'))return nativeFetch(url,options);
+        const action=options.headers['X-Amz-Target'].split('.').at(-1);
+        window.testCognitoCalls.push(action);
+        const success=()=>Promise.resolve(new Response('{}',{status:200}));
+        if(action!=='InitiateAuth')return success();
+        if(window.testCognitoCalls.filter(item=>item==='InitiateAuth').length===1)return Promise.resolve(new Response(JSON.stringify({message:'Incorrect email or password.'}),{status:400}));
+        return Promise.resolve(new Response(JSON.stringify({AuthenticationResult:{AccessToken:'synthetic-session',RefreshToken:'synthetic-refresh',ExpiresIn:3600}}),{status:200}));
+      };
+    })()`});
+    const output=process.env.WINTERAID_AUTH_CAPTURE_DIR;
+    if(output)await mkdir(output,{recursive:true});
+    for(const theme of ['light','dark']){
+      await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme},{name:'prefers-reduced-motion',value:'reduce'}]});
+      for(const width of [390,1440]){
+        await call('Emulation.setDeviceMetricsOverride',{width,height:width===390?844:900,deviceScaleFactor:1,mobile:width===390});
+        await call('Page.navigate',{url:authOrigin});
+        await waitFor(`document.documentElement.dataset.color===${quote(theme)}&&!document.querySelector('#app-launch')&&!!document.querySelector('.auth-card h1')`);
+        assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'),true);
+        if(width===390)assert.equal(await evaluate(`document.querySelector('.auth-card').getBoundingClientRect().width>=innerWidth*.9`),true);
+        if(output){const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await writeFile(join(output,`sign-in-${theme}-${width}.png`),Buffer.from(shot.data,'base64'))}
+      }
+    }
+    await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await set('input[type="email"]','tester@example.test');
+    await set('input[type="password"]','Synthetic-Password-1');
+    await click('.password-field button','Show');
+    assert.equal(await evaluate(`document.querySelector('.password-field input').type`),'text');
+    await click('.auth-submit','Sign in');await contains('Incorrect email or password.');
+    await click('.auth-tabs button','Create account');
+    await set('input[autocomplete="name"]','Browser Tester');
+    await set('.password-field input','Synthetic-Password-1');
+    await click('.auth-submit','Create my account');await contains('Check your inbox.');
+    await set('input[autocomplete="one-time-code"]','123456');
+    await click('.auth-submit','Verify email');await contains('Email verified.');
+    await click('.forgot-link','Forgot password');await click('.auth-submit','Send reset code');
+    await set('input[autocomplete="one-time-code"]','123456');await set('.password-field input','Synthetic-Password-2');
+    await click('.auth-submit','Update password');await contains('Password updated.');
+    await set('.password-field input','Synthetic-Password-2');await click('.auth-submit','Sign in');
+    await waitFor(`!!sessionStorage.getItem('winteraid.session')`);
+    assert.deepEqual(await evaluate('window.testCognitoCalls'),['InitiateAuth','SignUp','ConfirmSignUp','ForgotPassword','ConfirmForgotPassword','InitiateAuth']);
+    console.log('PASS: sign-in validation and errors, password visibility, signup, verification, reset and session persistence with synthetic Cognito responses.');
+  }
+  socket.close();
+}finally{
+  if(browser.exitCode===null){browser.kill();await Promise.race([once(browser,'exit'),delay(1500)])}
+  if(profile.startsWith(join(tmpdir(),'winteraid-browser-')))await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:250}).catch(()=>{});
+}

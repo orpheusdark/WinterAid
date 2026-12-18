@@ -35,7 +35,7 @@ export function IncomingDeliveryDialog({alert,item,center,onTrack,onDismiss,busy
   return <Modal title="New delivery for your shelter" onClose={onDismiss}>
     <div className="incoming-delivery-content">
       <div className="incoming-icon" aria-hidden="true">↗</div>
-      <h3>{alert.quantity} × {item}</h3><p>From {center}</p>
+      <h3>{alert.quantity} × {item}</h3><p>From {center}</p><p className="alert-delivery-reference">Delivery #{alert.taskId.slice(0,6).toUpperCase()}</p>
       <p>{alert.status==='OPEN'?'The goods have been reserved. Follow the delivery as a volunteer is assigned and collects them.':'Follow the delivery for the latest pickup and handover updates.'}</p>
       <div className="card-actions"><button className="primary" disabled={busy} onClick={onTrack}>Open delivery tracking</button><button className="secondary" disabled={busy} onClick={onDismiss}>Dismiss</button></div>
     </div>

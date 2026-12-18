@@ -11,6 +11,7 @@ import {Auth} from './Authentication';
 import {Logo,NavIcon} from './Brand';
 import {RequestList,ShelterRequests} from './Requests';
 import type {Requirement} from './Requests';
+import {IntakeQueue} from './Intake';
 import {IncomingDeliveryDialog} from './DeliveryTracking';
 import type {IncomingDeliveryAlert} from './DeliveryTracking';
 import {RoleHome,screenLabels} from './RoleHome';
@@ -178,7 +179,7 @@ function App(){
   const assignedShelter=!!data?.shelters.some(s=>s.id===member?.shelterId);
 
   const role=member?.role??account?.role;
-  const tabs=role==='COORDINATOR'?['Overview','Inventory','Deliveries','Messages','Profile']:role==='DONOR'?['Overview','My donations','Post','Messages','Profile']:role==='SHELTER'?['Overview','Requests','Deliveries','Messages','Profile']:['Overview','Deliveries','Messages','Profile'];
+  const tabs=!member?['Overview']:role==='COORDINATOR'?['Overview','Inventory','Deliveries','Messages','Profile']:role==='DONOR'?['Overview','My donations','Post','Messages','Profile']:role==='SHELTER'?['Overview','Requests','Deliveries','Messages','Profile']:['Overview','Deliveries','Messages','Profile'];
   const intakeCount=data?.pledges.filter(p=>p.status==='PLEDGED').length||0;
   const pickupCount=data?.tasks.filter(t=>t.status==='CLAIMED').length||0;
   const arrivalCount=data?.tasks.filter(t=>t.status==='ARRIVED').length||0;
@@ -192,7 +193,7 @@ function App(){
   if(!intakeCount&&pickupCount)coordinatorActions.unshift(coordinatorActions.splice(1,1)[0]);
   if(data&&(!data.centers.length||!data.shelters.length))coordinatorActions.unshift({label:'Set up your campaign',detail:!data.centers.length?'Add the campaign’s collection center':'Add a shelter to receive donations',target:'Setup'});
   const announcementCount=data?.unreadAnnouncements??0;
-  const tools=role==='COORDINATOR'?['Campaigns','Allocation','Members','Setup','Activity','Support']:role==='SHELTER'?['Campaigns','Locations','Support']:['Campaigns','Discover','Support'];
+  const tools=!member?['Campaigns']:role==='COORDINATOR'?['Campaigns','Allocation','Members','Setup','Activity','Support']:role==='SHELTER'?['Campaigns','Locations','Support']:['Campaigns','Discover','Support'];
   function navigate(page:string){
     if(page==='Post'){startPost();return}
     if(page==='Campaigns')void loadDirectory().catch(reason=>setError((reason as Error).message));
@@ -204,6 +205,9 @@ function App(){
   const confirmedTasks=data?.tasks.filter(t=>t.status==='COMPLETED')??[];
   const activeRequests=data?.requirements.filter(r=>r.need>0)??[];
   const urgentRequests=activeRequests.filter(r=>r.priority==='CRITICAL'||r.priority==='HIGH');
+  const nextVolunteerDelivery=role==='VOLUNTEER'?activeTasks.find(task=>task.volunteerSub===member?.sub):undefined;
+  const requestedUnits=data?.requirements.reduce((sum,request)=>sum+request.target,0)??0;
+  const receivedUnits=data?.requirements.reduce((sum,request)=>sum+request.received+request.externalReceived,0)??0;
   const dashboard=data&&({
     COORDINATOR:{title:'Campaign home',description:'Keep donations, shelter requests and volunteer handovers moving from one place.',action:'Review intake',destination:'Inventory',stats:[
       stat('Awaiting intake',intakeCount,'Donations to check','Inventory','pine'),
@@ -215,7 +219,7 @@ function App(){
       stat('Units delivered',data.profile.stats?.donatedItemsDelivered??null,'Confirmed by a shelter','Deliveries','blue'),
       stat('Completed donations',data.rewards?.completedDonations??null,'Campaign contribution history','My donations','coral'),
       stat('Warmth points',data.rewards?.points??null,'Earned after confirmation','Impact','amber')]},
-    VOLUNTEER:{title:'Volunteer home',description:'Find a delivery, check the collection point and follow your next handover.',action:'View deliveries',destination:'Deliveries',stats:[
+    VOLUNTEER:{title:'Volunteer home',description:'Find a delivery, check the collection point and follow your next handover.',action:nextVolunteerDelivery?'Track my delivery':'View deliveries',destination:'Deliveries',stats:[
       stat('Open deliveries',activeTasks.filter(t=>t.status==='OPEN').length,'Available to claim','Deliveries','pine'),
       stat('My assignments',activeTasks.filter(t=>t.volunteerSub===data.member.sub).length,'Current volunteer journeys','Allocation','blue'),
       stat('Completed journeys',data.profile.stats?.completedDeliveries??null,'Shelter-confirmed deliveries','Deliveries','coral'),
@@ -248,7 +252,7 @@ function App(){
         <div key={view} className="screen-motion">
         {!(view==='Overview'&&dashboard)&&<div className="page-heading"><h1>{view==='Overview'?'Campaign workspace':view==='Messages'?'Inbox':screenLabels[view]||view}</h1></div>}
         {view==='Overview'&&dashboard&&role&&<>
-          <DashboardHero title={dashboard.title} description={dashboard.description} role={label(role)} campaign={campaignName} action={<><button className="primary" type="button" onClick={()=>{if(nextShelterDelivery)setTrackingId(nextShelterDelivery.id);navigate(dashboard.destination)}}>{dashboard.action} <span aria-hidden="true">↗</span></button>{role==='DONOR'&&<button className="secondary" type="button" onClick={()=>navigate('Campaigns')}>Explore campaigns</button>}</>}/>
+          <DashboardHero title={dashboard.title} description={dashboard.description} role={label(role)} campaign={campaignName} action={<><button className="primary" type="button" onClick={()=>{const delivery=nextShelterDelivery||nextVolunteerDelivery;if(delivery)setTrackingId(delivery.id);navigate(dashboard.destination)}}>{dashboard.action} <span aria-hidden="true">↗</span></button>{role==='DONOR'&&<button className="secondary" type="button" onClick={()=>navigate('Campaigns')}>Explore campaigns</button>}</>}/>
           <StatCards items={dashboard.stats}/>
         </>}
         {error&&<div className="alert" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}>×</button></div>}
@@ -266,7 +270,7 @@ function App(){
               {!repair.releases.length&&<Empty>No excess uncollected stock can be released.</Empty>}
               <div className="approve"><span>Snapshot revision {repair.revision}</span><button className="primary" disabled={busy||!repair.releases.length||repair.revision!==data.campaign.revision} onClick={()=>command('repair',{revision:repair.revision,digest:repair.digest})}>Approve repair</button></div>
             </Section>}
-            {view==='Inventory'&&<><Section title="Donation intake" detail="Inspect and count goods. Label accepted batches with the donation ID shown below; hand over the batches listed on each task.">{!intakeCount&&<Empty>No donations waiting for intake.</Empty>}{data.pledges.filter(p=>p.status==='PLEDGED').map(p=><form className="inline-form" key={p.id} onSubmit={e=>submitForm(e,'receive',f=>({id:p.id,accepted:Number(f.get('accepted')),rejected:Number(f.get('rejected'))}))}><strong>{p.title||itemName(p.sku)} · #{p.id} · {p.pledged} {itemName(p.sku)} · {centerName(p.centerId)}</strong><label>Accepted<input name="accepted" type="number" placeholder="Count received" min="0" max={p.pledged} required /></label><label>Rejected<input name="rejected" type="number" defaultValue="0" min="0" max={p.pledged} required/></label><button className="primary" disabled={busy}>Verify receipt</button></form>)}</Section><details className="panel compact-details"><summary>Stock at collection points</summary>{data.stock.length?<StockTable/>:<Empty>No stock has been received for this campaign yet.</Empty>}</details><details className="panel compact-details"><summary>All donation records</summary>{pledgeList}</details></>}
+            {view==='Inventory'&&<><Section title="Donation intake" detail="Count the goods at the collection center and label accepted goods with the batch ID."><IntakeQueue pledges={data.pledges} itemName={itemName} centerName={centerName} busy={busy} command={command}/></Section><details className="panel compact-details"><summary>Stock at collection points</summary>{data.stock.length?<StockTable/>:<Empty>No stock has been received for this campaign yet.</Empty>}</details><details className="panel compact-details"><summary>All donation records</summary>{pledgeList}</details></>}
             {view==='Allocation'&&<><Section title="Allocate available stock" detail="Match accepted stock to shelter requests using checked road distances." action={<button className="secondary" disabled={busy} onClick={preview}>Generate plan</button>}>{!plan?<Empty>Generate a plan to compare coverage and review proposed deliveries.</Empty>:<><div className="comparison">{[['Nearest-center baseline',plan.baseline],['WinterAid optimizer',plan.optimized]].map(([title,r])=>{const result=r as Result;return <div className={'comparison-card '+(title==='WinterAid optimizer'?'optimal':'')} key={String(title)}><h3>{String(title)}</h3><strong>{result.allocated} / {result.allocated+result.unmet}</strong><p>Units allocated</p><ProgressIndicator value={result.allocated} max={result.allocated+result.unmet} label={String(title)+' allocation coverage'}/><p>{result.unmet} unmet · {nfmt(result.unitMeters)} unit-metres</p></div>})}</div><div className="table-wrap"><table><thead><tr><th>Origin</th><th>Destination</th><th>Units</th><th>Road distance</th></tr></thead><tbody>{plan.optimized.allocations.map((a,i)=><tr key={i}><td data-label="Origin">{centerName(a.centerId)}</td><td data-label="Destination">{shelterName(a.shelterId)}</td><td data-label="Items">{a.quantity}</td><td data-label="Road distance">{a.distanceM/1000} km</td></tr>)}</tbody></table></div><div className="approve"><span>Snapshot revision {plan.revision} · review before approval</span><button className="primary" disabled={busy||!plan.optimized.allocated||plan.revision!==data.campaign.revision} onClick={()=>command('approve',{revision:plan.revision,digest:plan.digest})}>Approve plan</button></div></>}</Section><Section title="Requirements"><RequestList requests={data.requirements} itemName={itemName} shelterName={shelterName}/></Section></>}
             {view==='Deliveries'&&<>{taskList}</>}
             {view==='Activity'&&<Section title="Audit history" detail="Committed operations in this campaign.">{!data.events.length?<Empty>No committed operations.</Empty>:data.events.map(e=><div key={e.revision} className="event"><span className="event-dot"/><div><strong>{e.summary}</strong><p>{e.actor} · {new Date(e.timestamp).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST</p></div><small>#{e.revision}</small></div>)}</Section>}
@@ -285,6 +289,9 @@ function App(){
             {label:'Shelter location',detail:'Propose or correct the public handover pin',target:'Locations'},
           ]} navigate={setView}/>}
           {role==='SHELTER'&&view==='Locations'&&<ShelterLocationSetup key={campaign} api={api} command={command} busy={busy} mapsEnabled={data.mapsEnabled}/>}
+          {role==='SHELTER'&&view==='Overview'&&assignedShelter&&<Section title="Supply fulfillment" action={<button className="text-button" type="button" onClick={()=>navigate('Requests')}>View requests <span aria-hidden="true">↗</span></button>}>
+            {requestedUnits>0?<><p className="shelter-progress-summary"><strong>{nfmt(receivedUnits)} of {nfmt(requestedUnits)}</strong> requested units received</p><ProgressIndicator value={receivedUnits} max={requestedUnits} label="Shelter supply fulfillment"/></>:<p className="empty">Your shelter has no supply requests yet.</p>}
+          </Section>}
           {role==='SHELTER'&&view==='Requests'&&<ShelterRequests key={campaign} requests={data.requirements} categories={data.categories} itemName={itemName} shelterName={shelterName} canRequest={assignedShelter} busy={busy} command={command}/>}
           {member?.role==='SHELTER'&&view==='Deliveries'&&<>{taskList}</>}
           {role==='VOLUNTEER'&&view==='Overview'&&<RoleHome title="Your next journey" detail="Check available work and track your current assignments." actions={[{label:'Browse deliveries',detail:'Available, assigned and completed journeys',target:'Deliveries',count:activeTasks.filter(task=>task.status==='OPEN').length},{label:'Messages',detail:'Keep in touch with your handover team',target:'Messages'},{label:'Contribution history',detail:'Your confirmed deliveries and helping points',target:'Profile'}]} navigate={navigate}/>}

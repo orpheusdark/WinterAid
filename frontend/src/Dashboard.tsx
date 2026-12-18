@@ -9,7 +9,7 @@ export function StatCards({items}:{items:Stat[]}){
   return <dl className="stat-grid">{items.map(item=><div className="stat-card" data-tone={item.tone} key={item.label}>
     <dt><span className="stat-icon"><NavIcon name={item.icon}/></span>{item.label}</dt>
     <dd>{item.value===null?<span className="stat-unavailable">Unavailable</span>:number.format(item.value)}</dd>
-    <small>{item.detail}</small>
+    <dd className="stat-detail">{item.detail}</dd>
   </div>)}</dl>;
 }
 
