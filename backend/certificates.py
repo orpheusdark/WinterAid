@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
+from math import cos, pi, sin
 from pathlib import Path
 from threading import Lock
 from unicodedata import category, normalize
@@ -62,6 +63,36 @@ def render_certificate(record):
         return _render_certificate(record)
 
 
+def _director_signature(canvas, x, y, ink):
+    """Original connected pen strokes for the WinterAid codexora wordmark."""
+    canvas.saveState()
+    canvas.translate(x - 67, y)
+    canvas.scale(1.3, 1.3)
+    canvas.setStrokeColor(ink)
+    canvas.setLineCap(1)
+    canvas.setLineJoin(1)
+    strokes = (
+        # An open capital C, then the joined lower-case letters.
+        (1.05, (21,29), ((32,40,6,37,1,20),(-2,7,11,3,22,9),(27,11,29,14,33,18))),
+        (1.2, (33,18), ((35,23,28,22,24,15),(19,7,28,5,34,12),(38,17,35,21,33,18),(34,14,39,14,43,19))),
+        (1.1, (45,19), ((41,23,36,14,37,10),(40,4,47,15,50,23),(56,36,58,42,57,41),(51,38,43,13,47,9),(49,6,53,15,56,18))),
+        (1.05, (56,18), ((65,24,63,16,56,14),(52,5,62,8,68,17),(70,19,72,21,73,18),(74,16,72,11,77,9),(81,8,85,14,88,18))),
+        (.75, (66,10), ((70,14,74,18,81,23),)),
+        (1.1, (88,18), ((88,23,81,20,80,13),(78,5,87,7,91,14),(94,20,90,22,88,18),(91,15,96,19,96,22),(98,23,97,18,100,18),(103,18,97,11,99,9),(102,8,105,15,109,19))),
+        (1.12, (110,18), ((105,25,100,13,103,10),(107,6,112,14,113,19),(113,21,112,20,110,18),(111,16,112,11,115,10),(120,10,126,18,129,20))),
+        (.62, (17,3), ((41,6,69,-1,103,2),(115,3,124,5,129,4))),
+    )
+    canvas.scale(.82, 1)
+    for weight, start, curves in strokes:
+        canvas.setLineWidth(weight)
+        path = canvas.beginPath()
+        path.moveTo(*start)
+        for curve in curves:
+            path.curveTo(*curve)
+        canvas.drawPath(path)
+    canvas.restoreState()
+
+
 def _render_certificate(record):
     from reportlab.lib.colors import HexColor
     from reportlab.lib.pagesizes import A4, landscape
@@ -82,7 +113,7 @@ def _render_certificate(record):
     canvas.setAuthor('WinterAid')
     canvas.setSubject('Campaign contributions with shelter-confirmed receipts')
     center = width / 2
-    pine, ink, muted, gold = map(HexColor, ('#185C4D', '#182421', '#52645F', '#AC8037'))
+    ink, muted, gold = map(HexColor, ('#14243A', '#4F5862', '#9B6E27'))
     season,paper,season_ink,season_detail=_season(datetime.now(timezone.utc).month)
     accent=HexColor(season_ink)
 
@@ -91,11 +122,11 @@ def _render_certificate(record):
         canvas.setFillColor(color)
         canvas.drawCentredString(x, y, text)
 
-    def personal_text(text, y, size, color=ink):
+    def personal_text(text, y, size, color=ink, faces=FACES):
         runs = []
         text = ' '.join(text.split())
         for character in text:
-            font = next((face for face in FACES if ord(character) in pdfmetrics.getFont(face).face.charToGlyph), None)
+            font = next((face for face in faces if ord(character) in pdfmetrics.getFont(face).face.charToGlyph), None)
             if character in '\u200c\u200d' and runs:
                 font = runs[-1][0]
             if font is None:
@@ -117,8 +148,8 @@ def _render_certificate(record):
 
         segments = shape(size)
         measured = sum(length for _, _, length in segments)
-        if measured > width - 140:
-            size *= (width - 140) / measured
+        if measured > width - 204:
+            size *= (width - 204) / measured
             segments = shape(size)
         x = center - sum(length for _, _, length in segments) / 2
         canvas.setFillColor(color)
@@ -149,70 +180,104 @@ def _render_certificate(record):
                 canvas.rotate(72)
         canvas.restoreState()
 
+    def filigree(x,y,sx,sy):
+        canvas.saveState()
+        canvas.translate(x,y)
+        canvas.scale(sx,sy)
+        canvas.setLineCap(1)
+        canvas.setStrokeColor(gold)
+        canvas.setLineWidth(1.15)
+        for turn in (False,True):
+            canvas.saveState()
+            if turn:canvas.transform(0,1,1,0,0,0)
+            curl=canvas.beginPath()
+            curl.moveTo(1,99)
+            curl.curveTo(2,58,3,34,22,20)
+            curl.curveTo(46,2,73,9,80,28)
+            curl.curveTo(87,48,62,60,53,44)
+            curl.curveTo(48,36,56,27,65,33)
+            canvas.drawPath(curl)
+            curve=canvas.beginPath()
+            curve.moveTo(5,59)
+            curve.curveTo(11,43,24,46,28,55)
+            curve.curveTo(34,68,18,75,15,64)
+            canvas.drawPath(curve)
+            canvas.setFillColor(HexColor('#BE9145'))
+            for size,offset in ((1,0),(.7,10),(.48,18)):
+                canvas.saveState()
+                canvas.translate(12+offset,37+offset*1.5)
+                canvas.rotate(-23)
+                canvas.ellipse(-2*size,-7*size,2*size,7*size,stroke=0,fill=1)
+                canvas.restoreState()
+            canvas.restoreState()
+        canvas.restoreState()
+
+    canvas.setFillColor(ink)
+    canvas.rect(0,0,width,height,stroke=0,fill=1)
     canvas.setFillColor(HexColor(paper))
-    canvas.rect(0, 0, width, height, stroke=0, fill=1)
-    canvas.setStrokeColor(accent)
-    canvas.setLineWidth(2.2)
-    canvas.rect(21, 21, width-42, height-42, stroke=1, fill=0)
+    canvas.rect(16,16,width-32,height-32,stroke=0,fill=1)
     canvas.setStrokeColor(gold)
-    canvas.setLineWidth(.65)
-    canvas.rect(31, 31, width-62, height-62, stroke=1, fill=0)
-    canvas.setStrokeColor(HexColor('#D5C59C'))
-    canvas.line(center-218, 249, center+218, 249)
-    for x in (68,width-68):
-        for y in (73,height-73):corner_motif(x,y,22)
-        corner_motif(x,center*.72,12)
+    canvas.setLineWidth(.85)
+    canvas.rect(27,27,width-54,height-54,stroke=1,fill=0)
+    canvas.setLineWidth(.35)
+    canvas.rect(33,33,width-66,height-66,stroke=1,fill=0)
+    for x,sx in ((34,1),(width-34,-1)):
+        for y,sy in ((34,1),(height-34,-1)):
+            filigree(x,y,sx,sy)
+            corner_motif(x+27*sx,y+27*sy,13)
+    for x in (52,width-52):
+        corner_motif(x,height/2,11)
 
-    # WinterAid mark, drawn from the existing brand geometry at print resolution.
-    canvas.saveState()
-    canvas.translate(center-20, 542)
-    canvas.scale(.625, -.625)
-    canvas.setFillColor(pine)
-    canvas.roundRect(0, 0, 64, 64, 18, stroke=0, fill=1)
-    canvas.setFillColor(HexColor('#C4E5BA'))
-    heart = canvas.beginPath()
-    heart.moveTo(15, 27)
-    heart.curveTo(14, 18, 25, 13, 32, 22)
-    heart.curveTo(39, 13, 50, 18, 49, 27)
-    heart.curveTo(48, 35, 39, 42, 32, 47)
-    heart.curveTo(25, 42, 16, 35, 15, 27)
-    heart.close()
-    canvas.drawPath(heart, stroke=0, fill=1)
-    canvas.setStrokeColor(pine)
-    canvas.setLineWidth(4)
-    canvas.setLineCap(1)
-    canvas.line(32, 26, 32, 40)
-    canvas.line(25, 33, 39, 33)
-    canvas.restoreState()
+    plain('W I N T E R A I D', 526, 13, accent, 'Times-Bold')
+    plain('CERTIFICATE', 456, 58, ink, 'Times-Roman')
+    plain('O F   A P P R E C I A T I O N', 423, 19, ink, 'Times-Roman')
+    for left,right in ((center-155,center-20),(center+20,center+155)):
+        canvas.setStrokeColor(gold)
+        canvas.line(left,399,right,399)
+    corner_motif(center,399,10)
 
-    plain(f'WinterAid  /  {season} edition', 480, 13, pine, 'Helvetica-Bold')
-    plain('Certificate', 421, 55, accent, 'Times-Roman')
-    plain('OF CONTRIBUTION', 394, 15, pine, 'Helvetica-Bold')
-    plain('Presented to', 361, 13, muted, 'Times-Italic')
-    personal_text(record.name, 310, 42)
-    plain('In recognition of shelter-confirmed relief contributions to', 279, 13, muted)
-    personal_text(record.campaign, 255, 17, pine)
+    plain('This certificate is proudly presented to', 366, 17, ink, 'Times-Roman')
+    personal_text(record.name, 301, 58, ink, ('Allura',*FACES))
+    canvas.setStrokeColor(gold)
+    canvas.line(center-273, 284, center+273, 284)
 
     donor = record.role == 'DONOR'
-    count_label = ('DONATION' if donor else 'DELIVERY') if record.contributions == 1 else ('DONATIONS' if donor else 'DELIVERIES')
-    for x, count, label in ((center-132, record.contributions, 'CONFIRMED '+count_label),
-                            (center+132, record.units, 'UNITS DELIVERED' if donor else 'UNITS CARRIED')):
-        plain(f'{count:,}', 208, 26, pine, 'Helvetica-Bold', x)
-        plain(label, 186, 10, muted, 'Helvetica-Bold', x)
-
+    count_label = ('donation' if donor else 'delivery') if record.contributions == 1 else ('donations' if donor else 'deliveries')
+    units_label = 'unit' if record.units==1 else 'units'
+    plain(f'In appreciation of {record.contributions:,} shelter-confirmed {count_label} and {record.units:,} relief {units_label} delivered for', 255, 14, ink, 'Times-Italic')
+    personal_text(record.campaign, 226, 19, accent)
     first, last = _date(record.first_receipt_ms), _date(record.last_receipt_ms)
     period = first if first == last else f'{first} to {last}'
-    plain(f'Shelter confirmation dates (UTC)   {period}', 153, 11, muted)
-    plain('Thank you for helping bring warmth where it is needed.', 128, 13, ink, 'Times-Italic')
-    reference_x, signature_x = center-182, center+182
-    plain(f'WinterAid {"donor" if donor else "volunteer"} recognition', 81, 10, pine, 'Helvetica-Bold', reference_x)
-    plain(f'Record reference {record.reference}', 62, 8, muted, x=reference_x)
-    plain('codexora', 77, 32, ink, 'Allura', signature_x)
+    plain(f'Shelter confirmation dates (UTC)  |  {period}', 197, 10, muted, 'Times-Roman')
+
+    # Scalloped seal with an engraved seasonal emblem.
+    seal_y=105
+    seal=canvas.beginPath()
+    for point in range(121):
+        angle=point*pi/60
+        radius=37+1.5*cos(12*angle)
+        x,y=center+radius*cos(angle),seal_y+radius*sin(angle)
+        if point==0:seal.moveTo(x,y)
+        else:seal.lineTo(x,y)
+    seal.close()
+    canvas.setStrokeColor(HexColor('#6F4B1F'))
+    canvas.setFillColor(HexColor('#A37732'))
+    canvas.setLineWidth(.8)
+    canvas.drawPath(seal,stroke=1,fill=1)
+    for radius, shade in ((32,'#E8CB79'),(29,'#916A30'),(27,'#F0D691'),(24,'#A67A38'),(22,'#8E652C')):
+        canvas.setFillColor(HexColor(shade))
+        canvas.circle(center,seal_y,radius,stroke=0,fill=1)
+    corner_motif(center,seal_y,14)
+
+    signature_x,reference_x=center-211,center+211
+    _director_signature(canvas,signature_x,107,ink)
     canvas.setStrokeColor(gold)
-    canvas.line(signature_x-64, 70, signature_x+64, 70)
-    plain('Director', 53, 10, pine, 'Helvetica-Bold', signature_x)
-    if record.practice:
-        plain('PRACTICE CAMPAIGN', 45, 9, muted, 'Helvetica-Bold')
+    canvas.line(signature_x-83,100,signature_x+83,100)
+    canvas.line(reference_x-83,100,reference_x+83,100)
+    plain('Director', 80, 13, ink, 'Times-Roman', signature_x)
+    plain(f'{season} edition', 115, 13, ink, 'Times-Italic', reference_x)
+    plain(f'Record {record.reference}', 80, 9, muted, 'Times-Roman', reference_x)
+    plain('PRACTICE CAMPAIGN' if record.practice else 'Bring warmth. Make it count.', 50, 10, muted, 'Times-Italic')
     canvas.showPage()
     canvas.save()
     return output.getvalue()

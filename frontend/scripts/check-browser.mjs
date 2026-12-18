@@ -138,14 +138,28 @@ try{
   await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='Volunteer assigned'`);
   await click('dialog [aria-label="Close details"]');
 
-  await role('demo-coordinator','Campaign home');await nav('Deliveries');await openShelterDelivery(deliveryTitle);
+  await set('select[aria-label="Demo role"]','demo-coordinator');
+  await waitFor(`!!document.querySelector('dialog[open] .pickup-review')`);
   assert.equal(await evaluate('document.querySelector("dialog h2").textContent'),deliveryTitle);
-  await click('dialog button','Verify physical pickup');
+  await click('dialog button','Decline pickup');
+  await set('dialog .pickup-review textarea','Volunteer cannot collect the full batch');
+  await click('dialog button','Decline and reopen');
+  await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='Delivery planned'`);
+  await click('dialog [aria-label="Close details"]');
+  await role('demo-volunteer-one','Volunteer home');
+  await contains('Volunteer cannot collect the full batch');
+  await nav('Deliveries');await openShelterDelivery(deliveryTitle);
+  await click('dialog button','I can deliver this');await click('dialog button','Confirm assignment');
+  await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='Volunteer assigned'`);
+  await click('dialog [aria-label="Close details"]');
+  await set('select[aria-label="Demo role"]','demo-coordinator');
+  await waitFor(`!!document.querySelector('dialog[open] .pickup-review')`);
   await click('dialog button','Confirm pickup');
   await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='On the way'`);
   await click('dialog [aria-label="Close details"]');
 
-  await role('demo-volunteer-one','Volunteer home');await nav('Deliveries');await openShelterDelivery(deliveryTitle);
+  await set('select[aria-label="Demo role"]','demo-volunteer-one');
+  await waitFor(`document.querySelector('dialog[open] .tracking-current h3')?.textContent==='On the way'`);
   await click('dialog button','I have arrived');await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='At the handover point'`);
   if(process.env.WINTERAID_TEST_HANDOVER_QR==='1'){
     await waitFor(`document.querySelector('dialog .qr-handover')?.textContent.includes('Scan shelter QR')`);
@@ -179,22 +193,7 @@ try{
     console.log('PASS: the actual QR decoder verifies a scanned shelter credential, both handover drawers open automatically, and the shelter can confirm separately.');
   }else{
     await click('dialog [aria-label="Close details"]');
-    await role('demo-shelter-x','Shelter home');
-    await refresh();
-    await waitFor(`!!document.querySelector('dialog[open] .incoming-delivery-content')`);
-    const announced=await evaluate(`document.querySelector('.alert-delivery-reference').textContent.trim()`);
-    await click('dialog button','Open delivery tracking');
-    await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(announced)}`);
-    if(announced!==deliveryTitle){
-      await click('dialog [aria-label="Close details"]');
-      for(let attempt=0;attempt<12&&!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`);attempt++){
-        const next=await evaluate(`document.querySelector('.alert-delivery-reference')?.textContent.trim()`);
-        if(next===deliveryTitle){await click('dialog button','Open delivery tracking');break}
-        if(next)await click('dialog button','Dismiss');
-        await delay(100);
-      }
-      if(!await evaluate(`!!document.querySelector('dialog[open].detail-drawer')`))await openShelterDelivery(deliveryTitle);
-    }
+    await set('select[aria-label="Demo role"]','demo-shelter-x');
     await waitFor(`document.querySelector('dialog[open] h2')?.textContent===${quote(deliveryTitle)}`);
   }
   assert.equal(await evaluate('document.querySelector("dialog h2").textContent'),deliveryTitle);

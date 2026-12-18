@@ -12,6 +12,7 @@ STOCK_COUNTS=('received','available','reserved','inTransit','delivered','lostOrD
 DELIVERY_TRANSITIONS={
     'claim':('VOLUNTEER','OPEN','CLAIMED'), 'release':('VOLUNTEER','CLAIMED','OPEN'),
     'expire':('COORDINATOR','CLAIMED','OPEN'), 'pickup':('COORDINATOR','CLAIMED','PICKED_UP'),
+    'decline_pickup':('COORDINATOR','CLAIMED','OPEN'),
     'arrive':('VOLUNTEER','PICKED_UP','ARRIVED'), 'verify_handover':('VOLUNTEER','ARRIVED','ARRIVED'),
     'reset_handover':('COORDINATOR','ARRIVED','ARRIVED'), 'confirm':('SHELTER','ARRIVED','COMPLETED'),
 }
@@ -191,6 +192,7 @@ class Service:
         if member['role']!='COORDINATOR':
             view.pop('handoverResets',None)
             for part in view.get('donations',[]):part.pop('donorSub',None)
+            for event in view.get('history',[]):event.pop('reason',None)
         view['volunteerName']=rows.get('MEMBER#'+str(task.get('volunteerSub')),{}).get('displayName')
         keys=[]
         for part in task.get('donations',[]):
@@ -244,7 +246,7 @@ class Service:
             ]
         pledge_views=[]
         for p in pledges:
-            tracking=[{'id':t['id'],'status':t['status'],'quantity':next(part['quantity'] for part in t.get('donations',[]) if part['pledgeId']==p['id']),'shelterName':rows.get('SHELTER#'+t['shelterId'],{}).get('name','Shelter'),'volunteerName':rows.get('MEMBER#'+str(t.get('volunteerSub')),{}).get('displayName'),'history':t.get('history',[]),'handoverVerifiedAt':t.get('handoverVerifiedAt')} for t in all_tasks if any(part['pledgeId']==p['id'] for part in t.get('donations',[]))]
+            tracking=[{'id':t['id'],'status':t['status'],'quantity':next(part['quantity'] for part in t.get('donations',[]) if part['pledgeId']==p['id']),'shelterName':rows.get('SHELTER#'+t['shelterId'],{}).get('name','Shelter'),'volunteerName':rows.get('MEMBER#'+str(t.get('volunteerSub')),{}).get('displayName'),'history':[{key:value for key,value in event.items() if key!='reason'} for event in t.get('history',[])],'handoverVerifiedAt':t.get('handoverVerifiedAt')} for t in all_tasks if any(part['pledgeId']==p['id'] for part in t.get('donations',[]))]
             pledge_views.append({**p,'photos':self.photos.urls(p.get('photoKeys',[])) if self.photos else [],'tracking':tracking})
         public_requirements=[]
         shelters=values(rows,'SHELTER#')
@@ -665,10 +667,16 @@ class Service:
                 t.update(volunteerSub=actor,claimExpiresAt=int(time.time())+int(rows["META"]["claimTtlSec"]))
             elif action=="release":
                 guard(t["volunteerSub"]==actor,403,"FORBIDDEN","Not your delivery");t.update(volunteerSub=None,claimExpiresAt=None)
+            elif action=='decline_pickup':
+                guard((t.get('claimExpiresAt') or 0)>int(time.time()),409,'INVALID_STATE','This pickup claim has expired')
+                guard(b.get('claimedAt')==t.get('claimedAt'),409,'CLAIM_CHANGED','Review the current volunteer assignment before declining pickup')
+                reason=text_field(b.get('reason'),'Reason for declining pickup',5,300)
+                t.update(volunteerSub=None,claimExpiresAt=None)
             elif action=="expire":
                 guard((t.get("claimExpiresAt") or 0)<=int(time.time()),409,"INVALID_STATE","Claim not expired");t.update(volunteerSub=None,claimExpiresAt=None)
             elif action=="pickup":
                 guard(t.get('volunteerSub') and (t.get("claimExpiresAt") or 0)>int(time.time()) and not overcommit(r),409,"INVALID_STATE","Claim expired or demand changed")
+                guard('claimedAt' not in b or b['claimedAt']==t.get('claimedAt'),409,'CLAIM_CHANGED','Review the current volunteer assignment before confirming pickup')
                 guard(qty(b.get("confirmedQty"))==q,message="Confirm exact pickup quantity")
                 s["reserved"]-=q;s["inTransit"]+=q;changes["STOCK#"+s["id"]]=s
             elif action=="arrive":
@@ -707,7 +715,9 @@ class Service:
             if action=='pickup':t['pickedUpAt']=now
             if action=='arrive':t['arrivedAt']=now
             if action=='claim':t['claimedAt']=now
-            t['history']=[*t.get('history',[]),{'action':action,'status':t['status'],'timestamp':now,'actorName':m['displayName']}][-30:]
+            update={'action':action,'status':t['status'],'timestamp':now,'actorName':m['displayName']}
+            if action=='decline_pickup':update['reason']=reason
+            t['history']=[*t.get('history',[]),update][-30:]
             if action in {'pickup','confirm'}:
                 for part in t.get('donations',[]):
                     key='PLEDGE#'+part['pledgeId'];p=changes.get(key) or get(rows,key);amount=int(part['quantity'])
@@ -722,7 +732,7 @@ class Service:
                             changes['OUTBOX#'+notice_id]={'id':notice_id,'recipientSub':donor['sub'],'recipientEmail':donor['email'],'kind':'DELIVERY_CONFIRMED','quantity':amount,'status':'PENDING','createdAt':int(time.time()*1000)}
                     donation_ok(p);changes[key]=p
             self.delivery_updates(rows,changes,t,action,identity)
-            inventory_ok(s);changes["TASK#"+t["id"]]=t; return changes,{"message":"Handover verified. The shelter can now confirm receipt." if action=="verify_handover" else "New handover credentials issued to the shelter" if action=="reset_handover" else t["status"].replace("_"," ").title(),"task":self.task_view(rows,t,m)}
+            inventory_ok(s);changes["TASK#"+t["id"]]=t; return changes,{"message":"Handover verified. The shelter can now confirm receipt." if action=="verify_handover" else "New handover credentials issued to the shelter" if action=="reset_handover" else 'Pickup declined. The delivery is available to volunteers again.' if action=='decline_pickup' else t["status"].replace("_"," ").title(),"task":self.task_view(rows,t,m)}
         raise ApiError(404,"NOT_FOUND","Unknown command")
 
     @staticmethod
@@ -734,6 +744,7 @@ class Service:
         # Updates are written in the same transaction as custody and idempotency.
         messages={'verify_handover':'The volunteer verified the in-person handover. Shelter receipt confirmation is still required.','reset_handover':'The coordinator reset the recipient handover credentials.','claim':'A volunteer claimed a delivery.','release':'An uncollected delivery was released for another volunteer.',
             'pickup':'The coordinator confirmed physical pickup. The delivery is in transit.',
+            'decline_pickup':'The coordinator declined this pickup. The delivery is available to volunteers again.',
             'arrive':'The volunteer marked arrival. The shelter still needs to confirm receipt.',
             'confirm':'The shelter confirmed receipt. The delivery is completed.',
             'expire':'An expired, uncollected claim is available to volunteers again.'}
@@ -747,6 +758,9 @@ class Service:
             member=rows.get('MEMBER#'+recipient,{})
             if not member.get('active'):continue
             notice_id='delivery-'+task['id']+'-'+action+'-'+operation+'-'+recipient
-            changes['NOTICE#'+notice_id]={'id':notice_id,'recipientSub':recipient,'kind':'DELIVERY_UPDATE','taskId':task['id'],'text':text,'quantity':task['quantity'],'createdAt':int(time.time()*1000)}
+            recipient_text=text
+            if action=='decline_pickup' and recipient==volunteer:
+                recipient_text+=' Reason: '+task['history'][-1]['reason']
+            changes['NOTICE#'+notice_id]={'id':notice_id,'recipientSub':recipient,'kind':'DELIVERY_UPDATE','taskId':task['id'],'deliveryAction':action,'text':recipient_text,'quantity':task['quantity'],'createdAt':int(time.time()*1000)}
             if action in {'pickup','arrive','confirm'} and self.email_enabled(member) and member.get('emailVerified') and member.get('emailNotifications'):
                 changes['OUTBOX#'+notice_id]={'id':notice_id,'recipientSub':recipient,'recipientEmail':member['email'],'kind':'DELIVERY_UPDATE','text':text,'campaignName':rows['META'].get('name','WinterAid relief campaign'),'status':'PENDING','createdAt':int(time.time()*1000)}

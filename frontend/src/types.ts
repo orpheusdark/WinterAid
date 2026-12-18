@@ -4,14 +4,14 @@ export type Api=<T>(path:string,method?:string,body?:CommandBody,key?:string)=>P
 export type Category={id:string;name:string;group:string;unit:string;active:boolean};
 export type Place={id:string;name:string;address?:string;latitudeE6?:number;longitudeE6?:number;coordinatesVerified?:boolean};
 export type ChatTarget={kind:'DONATION'|'TASK';entityId:string};
-export type HistoryEvent={action:string;status:string;timestamp:number;actorName:string};
+export type HistoryEvent={action:string;status:string;timestamp:number;actorName:string;reason?:string};
 export type Tracking={id:string;status:string;quantity:number;shelterName:string;volunteerName?:string;history?:HistoryEvent[];handoverVerifiedAt?:number};
 export type Pledge={id:string;centerId:string;sku:string;pledged:number;accepted:number;status:string;title?:string;description?:string;condition?:string;photos?:string[];photoKeys?:string[];reservedQty?:number;inTransitQty?:number;deliveredQty?:number;tracking?:Tracking[];createdAt?:number;receivedAt?:number;listingVisible?:boolean;rejected?:number;unreceived?:number};
 export type Listing=Pick<Pledge,'id'|'centerId'|'sku'|'title'|'description'|'condition'|'photos'|'pledged'|'accepted'|'status'|'createdAt'>&{availableQuantity:number;isOwn:boolean};
 export type Need={id:string;sku:string;priority:string;need:number;shelterName:string;address:string};
-export type Notice={id:string;kind:string;text:string;createdAt:number;quantity:number;taskId?:string;pledgeId?:string};
+export type Notice={id:string;kind:string;text:string;createdAt:number;quantity:number;taskId?:string;pledgeId?:string;deliveryAction?:string};
 export type SupportRequest={id:string;memberName:string;name:string;email:string;phone:string;reason:string;status:string};
-export type Task={id:string;centerId:string;shelterId:string;sku:string;quantity:number;status:string;volunteerSub:string|null;volunteerName?:string;claimExpiresAt?:number|null;donations?:{pledgeId:string;quantity:number}[];history?:HistoryEvent[];itemPhotos?:string[];verificationRequired?:boolean;handoverCode?:string;handoverQrToken?:string;handoverQrAvailable?:boolean;handoverVerifiedAt?:number;handoverFailures?:number};
+export type Task={id:string;centerId:string;shelterId:string;sku:string;quantity:number;status:string;volunteerSub:string|null;volunteerName?:string;claimedAt?:number;claimExpiresAt?:number|null;pickedUpAt?:number;arrivedAt?:number;donations?:{pledgeId:string;quantity:number}[];history?:HistoryEvent[];itemPhotos?:string[];verificationRequired?:boolean;handoverCode?:string;handoverQrToken?:string;handoverQrAvailable?:boolean;handoverVerifiedAt?:number;handoverFailures?:number};
 export type LeaderboardEntry={rank:number|null;name:string;photoUrl?:string;points:number;donations:number;contributions:number;completedDeliveries:number;deliveredUnits:number;badge:string;isYou:boolean;role:string};
 export type RewardsData={role:string;eligible:boolean;points:number;badge:string;nextBadge:{points:number;name:string}|null;awards:{id:string;kind:string;taskId:string;pledgeId?:string;title:string;quantity:number;points:number;confirmedAt?:number;shelterName:string}[];completedDonations:number;completedDeliveries:number;deliveredUnits:number;optedIn:boolean;rank:number|null;leaderboard:LeaderboardEntry[];leaderboards:Partial<Record<'DONOR'|'VOLUNTEER',LeaderboardEntry[]>>;policies:Partial<Record<'DONOR'|'VOLUNTEER',string>>;policy:string};
 

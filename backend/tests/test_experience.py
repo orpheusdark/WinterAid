@@ -75,6 +75,29 @@ class ExperienceTests(unittest.TestCase):
         self.cmd('confirm',{'id':self.task,'confirmedQty':self.quantity},'demo-shelter-x')
         self.assertEqual(self.service.overview('demo-donor')['rewards']['points'],self.quantity)
 
+    def test_coordinator_can_decline_only_the_current_uncollected_pickup(self):
+        self.prepare()
+        self.cmd('claim',{'id':self.task,'canCarry':True},'demo-volunteer-one')
+        task=self.service.overview('demo-coordinator')['tasks'][0]
+        before=self.store.snapshot()['STOCK#'+task['stockId']]
+        reason='Volunteer could not carry the full batch'
+        decision={'id':self.task,'claimedAt':task['claimedAt'],'reason':reason}
+        with self.assertRaises(ApiError):self.cmd('decline_pickup',decision,'demo-volunteer-one')
+        with self.assertRaises(ApiError) as stale:self.cmd('decline_pickup',{**decision,'claimedAt':task['claimedAt']-1})
+        self.assertEqual(stale.exception.code,'CLAIM_CHANGED')
+        updated=self.cmd('decline_pickup',decision)['task']
+        self.assertEqual(updated['status'],'OPEN')
+        self.assertIsNone(updated['volunteerSub'])
+        self.assertEqual(self.store.snapshot()['STOCK#'+task['stockId']],before)
+        self.assertEqual(updated['history'][-1]['reason'],reason)
+        self.assertTrue(any(reason in n['text'] for n in self.service.overview('demo-volunteer-one')['notices']))
+        donor=self.service.overview('demo-donor')
+        self.assertNotIn('reason',donor['pledges'][0]['tracking'][0]['history'][-1])
+        self.assertFalse(any(reason in n['text'] for n in donor['notices']))
+        self.cmd('claim',{'id':self.task,'canCarry':True},'demo-volunteer-two')
+        self.cmd('pickup',{'id':self.task,'confirmedQty':self.quantity})
+        with self.assertRaises(ApiError):self.cmd('decline_pickup',decision)
+
     def test_reset_invalidates_qr_and_preserves_six_digit_fallback(self):
         self.prepare();self.arrive()
         original=self.service.overview('demo-shelter-x')['tasks'][0]['handoverQrToken']

@@ -81,7 +81,8 @@ function App(){
   const [view,setView]=useState('Overview');
   const [donationFocus,setDonationFocus]=useState<string>();
   const [trackingId,setTrackingId]=useState<string|null>(null);
-  const promptedHandovers=useRef(new Set<string>());
+  const promptedDeliveries=useRef(new Set<string>());
+  const deliveryNoticeBaseline=useRef<{scope:string;seen:Set<string>} | null>(null);
   const [handledDeliveryAlerts,setHandledDeliveryAlerts]=useState<string[]>([]);
   const [announcementFocus,setAnnouncementFocus]=useState(0);
   function openNotifications(){setAnnouncementFocus(value=>value+1);setView('Messages')}
@@ -196,32 +197,46 @@ function App(){
   function submitForm(e:React.FormEvent<HTMLFormElement>,name:string,shape:(f:FormData)=>CommandBody){
     e.preventDefault();void command(name,shape(new FormData(e.currentTarget)));
   }
-  const needsFastHandoverUpdates=!!data&&['SHELTER','VOLUNTEER'].includes(data.member.role)&&data.tasks.some(task=>
-    (task.status==='PICKED_UP'||task.status==='ARRIVED')&&
-    (data.member.role==='SHELTER'||task.volunteerSub===data.member.sub));
+  const needsFastDeliveryUpdates=!!data&&data.tasks.some(task=>['OPEN','CLAIMED','PICKED_UP','ARRIVED'].includes(task.status)
+    && (data.member.role==='SHELTER'||data.member.role==='COORDINATOR'||task.volunteerSub===data.member.sub));
   useEffect(()=>{
-    if(!data||busy)return;
+    if(!data||busy||document.visibilityState!=='visible')return;
     const member=data.member;
     for(const task of data.tasks){
-      const shelterReady=member.role==='SHELTER'&&(task.handoverVerifiedAt||task.handoverCode||task.handoverQrToken);
-      const volunteerReady=member.role==='VOLUNTEER'&&task.volunteerSub===member.sub&&!task.handoverVerifiedAt;
-      if(task.status!=='ARRIVED'||!task.verificationRequired||!(shelterReady||volunteerReady))continue;
-      const reset=task.history?.filter(event=>event.action==='reset_handover').at(-1)?.timestamp;
-      const version=task.handoverVerifiedAt??reset??0;
-      const key=JSON.stringify([campaign,member.sub,task.id,version,!!task.handoverVerifiedAt]);
-      if(promptedHandovers.current.has(key)||trackingId&&trackingId!==task.id)continue;
-      promptedHandovers.current.add(key);
+      const assigned=member.role==='VOLUNTEER'&&task.volunteerSub===member.sub;
+      const receiving=member.role==='SHELTER'&&member.shelterId===task.shelterId;
+      const pickupReview=member.role==='COORDINATOR'&&task.status==='CLAIMED'&&(task.claimExpiresAt??0)*1000>Date.now();
+      const inTransit=task.status==='PICKED_UP'&&(assigned||receiving);
+      const receipt=task.status==='ARRIVED'&&receiving&&(!task.verificationRequired||!!task.handoverVerifiedAt);
+      const inPerson=task.status==='ARRIVED'&&task.verificationRequired&&!task.handoverVerifiedAt&&(assigned||receiving);
+      if(!pickupReview&&!inTransit&&!receipt&&!inPerson)continue;
+      const reset=inPerson?task.history?.filter(event=>event.action==='reset_handover').at(-1)?.timestamp:undefined;
+      const version=reset??task.handoverVerifiedAt??task.arrivedAt??task.pickedUpAt??task.claimedAt??task.claimExpiresAt;
+      const key=JSON.stringify([campaign,member.sub,task.id,task.status,version,receipt]);
+      if(promptedDeliveries.current.has(key)||trackingId&&trackingId!==task.id)continue;
+      promptedDeliveries.current.add(key);
       setTrackingId(task.id);setView('Deliveries');
       break;
     }
   },[data,busy,campaign,trackingId]);
   useEffect(()=>{
+    if(!data||busy)return;
+    const scope=JSON.stringify([campaign,data.member.sub]);
+    const previous=deliveryNoticeBaseline.current;
+    deliveryNoticeBaseline.current={scope,seen:new Set(data.notices.map(notice=>notice.id))};
+    if(previous?.scope!==scope)return;
+    const update=data.notices.find(notice=>!previous.seen.has(notice.id)&&
+      (notice.kind==='DELIVERY_CONFIRMED'||(notice.deliveryAction==='confirm'&&data.member.role!=='SHELTER')||
+       (notice.deliveryAction==='decline_pickup'&&data.member.role==='VOLUNTEER'&&notice.text.includes(' Reason: '))));
+    if(update)setNotice(update.text);
+  },[data,busy,campaign]);
+  useEffect(()=>{
     if(!enabled||busy)return;
     const check=()=>{if(document.visibilityState==='visible'&&navigator.onLine)void refresh(false)};
-    const timer=setInterval(check,needsFastHandoverUpdates?6000:data?.member.role==='SHELTER'?15000:30000);
+    const timer=setInterval(check,needsFastDeliveryUpdates?6000:data?.member.role==='SHELTER'?15000:30000);
     document.addEventListener('visibilitychange',check);
     return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check)};
-  },[enabled,actor,token,busy,campaign,data?.member.role,needsFastHandoverUpdates]);
+  },[enabled,actor,token,busy,campaign,data?.member.role,needsFastDeliveryUpdates]);
   if(!authReady)return <main className="loading-page"><Logo/><p>Getting things ready…</p></main>;
   if(!enabled)return <Auth onAuthenticated={setSession}/>;
   const member=data?.member;

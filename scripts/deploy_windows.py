@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--stack', default='winteraid-dev')
     parser.add_argument('--allowed-origin', help='Explicit HTTPS origin when publishing or changing the frontend')
     parser.add_argument('--notification-sender', help='A verified SES email identity for branded email')
+    parser.add_argument('--package-only', action='store_true', help='Upload the Lambda artifact and write the template for a separately reviewed change set')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
@@ -76,6 +77,9 @@ def main():
         shutil.copyfile(root/'infrastructure/template.yaml',source)
         subprocess.run([aws, 'cloudformation', 'package', '--template-file', str(source),
             '--s3-bucket', bucket, '--s3-prefix', 'backend', '--output-template-file', str(artifact), *common], check=True, env=env)
+    if args.package_only:
+        print(f'Packaged template ready for change set review: {artifact}', flush=True)
+        return
     subprocess.run([aws, 'cloudformation', 'deploy', '--template-file', str(artifact), '--stack-name', args.stack,
         '--capabilities', 'CAPABILITY_IAM', '--no-fail-on-empty-changeset', '--parameter-overrides',
         *[f'{key}={value}' for key, value in parameters.items()], *common], check=True, env=env)
