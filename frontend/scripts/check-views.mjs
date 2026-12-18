@@ -62,6 +62,14 @@ const withProfilePhoto=renderToStaticMarkup(React.createElement(Leaderboard,{dat
 assert(withProfilePhoto.includes('src="https://example.test/avatar.png"'));
 const donorBoard=renderToStaticMarkup(React.createElement(Leaderboard,{data:rewards}));
 assert(donorBoard.includes('class="leaderboard-avatar" aria-hidden="true">AC</span>'));
+assert(donorBoard.includes('Top contributors')&&donorBoard.includes('seasonal-snowfall'));
+const zeroScoreBoard=renderToStaticMarkup(React.createElement(Leaderboard,{data:{...rewards,leaderboards:{DONOR:[{...donorRow,rank:null,points:0}]}}}));
+assert(!zeroScoreBoard.includes('Top contributors')&&zeroScoreBoard.includes('aria-label="Unranked"'));
+const topThreeBoard=renderToStaticMarkup(React.createElement(Leaderboard,{data:{...rewards,leaderboards:{DONOR:[
+  {...donorRow,rank:1,name:'First R.',points:30},{...donorRow,rank:2,name:'Second R.',points:20},
+  {...donorRow,rank:3,name:'Third R.',points:10},{...donorRow,rank:4,name:'Fourth R.',points:1}
+]}}}));
+assert(topThreeBoard.includes('podium-three-places')&&topThreeBoard.includes('start="4"'));
 assert(!profilePoints.includes('class="leaderboard-avatar"')&&profilePoints.includes('Verified activity'));
 const coordinatorBoard=renderToStaticMarkup(React.createElement(Leaderboard,{data:{...rewards,role:'COORDINATOR',eligible:false}}));
 assert(coordinatorBoard.includes('Donors')&&coordinatorBoard.includes('Volunteers'));
@@ -78,6 +86,7 @@ const queue=renderToStaticMarkup(React.createElement(RoleHome,{title:'What needs
 assert(queue.indexOf('Receive donations')<queue.indexOf('Review deliveries'));
 const shell=renderToStaticMarkup(React.createElement(AppShell,{view:'Overview',tabs:['Overview','Messages','Profile'],tools:['Campaigns','Support'],navigate:()=>{},campaign:'a',campaigns:[{id:'a',name:'First relief drive'}],selectCampaign:()=>{},busy:false,loading:false,refresh:()=>{},notificationCount:2,unreadChats:3,openNotifications:()=>{},profile:{displayName:'Real Member',role:'DONOR'}},React.createElement('h1',null,'Your giving home')));
 assert(shell.includes('Skip to content')&&shell.includes('aria-label="Current campaign"')&&shell.includes('Notifications, 2 unread'));
+assert(shell.includes('aria-label="Color theme · system"'));
 const stats=renderToStaticMarkup(React.createElement(StatCards,{items:[{label:'Counted',value:0,detail:'Observed zero',icon:'Inventory',tone:'pine'},{label:'Unknown',value:null,detail:'Shelter is unlinked',icon:'Requests',tone:'coral'}]}));
 assert(stats.includes('<dd>0</dd>')&&stats.includes('Unavailable'));
 const progress=renderToStaticMarkup(React.createElement(ProgressIndicator,{value:3,max:5,label:'Supply fulfillment'}));

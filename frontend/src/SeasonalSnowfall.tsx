@@ -1,20 +1,6 @@
 import {useEffect,useState} from 'react';
 import type {CSSProperties} from 'react';
 
-const preferenceKey='winteraid-seasonal-effects';
-
-function readPreference(){try{return localStorage.getItem(preferenceKey)!=='off'}catch{return true}}
-
-export function SeasonalPreference(){
-  const [enabled,setEnabled]=useState(readPreference);
-  function change(next:boolean){
-    setEnabled(next);
-    document.documentElement.dataset.snow=next?'on':'off';
-    try{localStorage.setItem(preferenceKey,next?'on':'off')}catch{}
-  }
-  return <label className="checkbox-label seasonal-preference"><input type="checkbox" checked={enabled} onChange={event=>change(event.target.checked)}/>Seasonal snowfall</label>;
-}
-
 export function SeasonalSnowfall(){
   const [paused,setPaused]=useState(false);
   useEffect(()=>{

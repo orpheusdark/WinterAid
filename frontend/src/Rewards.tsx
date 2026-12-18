@@ -1,5 +1,6 @@
 import {useState} from 'react';
-import type {Command,RewardsData} from './types';
+import {SeasonalSnowfall} from './SeasonalSnowfall';
+import type {Command,LeaderboardEntry,RewardsData} from './types';
 function LeaderboardAvatar({name,photoUrl}:{name:string;photoUrl?:string}){
   const [failedUrl,setFailedUrl]=useState<string>();
   const initials=name.trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toLocaleUpperCase();
@@ -10,6 +11,23 @@ function LeaderboardAvatar({name,photoUrl}:{name:string;photoUrl?:string}){
 
 const pageSize=12;
 const recognized=['DONOR','VOLUNTEER'];
+const medalNames:Record<number,string>={1:'Gold',2:'Silver',3:'Bronze'};
+
+function RecognitionPodium({entries}:{entries:LeaderboardEntry[]}){
+  if(!entries.length)return null;
+  const hasThreePlaces=entries.length===3&&entries.every((entry,index)=>entry.rank===index+1);
+  return <section className="recognition-podium" aria-labelledby="podium-title">
+    <div className="podium-atmosphere"><SeasonalSnowfall/></div>
+    <h3 id="podium-title">Top contributors</h3>
+    <ol className={'podium-places'+(hasThreePlaces?' podium-three-places':'')} style={{gridTemplateColumns:`repeat(${entries.length},minmax(0,1fr))`}}>
+      {entries.map((row,index)=><li className="podium-person" data-rank={row.rank??undefined} key={index}>
+        <span className="podium-medal" aria-label={`${medalNames[row.rank??0]} · Rank ${row.rank}`}>#{row.rank}</span>
+        <LeaderboardAvatar name={row.name} photoUrl={row.photoUrl}/>
+        <div className="podium-person-label"><strong>{row.name}{row.isYou?' (you)':''}</strong><span>{row.points.toLocaleString()} points</span></div>
+      </li>)}
+    </ol>
+  </section>;
+}
 
 export function Leaderboard({data}:{data:RewardsData}){
   const [selected,setSelected]=useState<'DONOR'|'VOLUNTEER'>('DONOR');
@@ -17,7 +35,11 @@ export function Leaderboard({data}:{data:RewardsData}){
   const [page,setPage]=useState(0);
   if(!data.eligible&&data.role!=='COORDINATOR')return null;
   const board=data.role==='COORDINATOR'?selected:data.role==='VOLUNTEER'?'VOLUNTEER':'DONOR';
-  const entries=(data.leaderboards[board]??[]).filter(row=>row.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const allEntries=data.leaderboards[board]??[];
+  const query=search.trim().toLocaleLowerCase();
+  const featuredCount=query?0:Math.min(3,allEntries.filter(row=>row.rank!==null&&row.rank>=1&&row.rank<=3&&row.points>0).length);
+  const featured=allEntries.slice(0,featuredCount);
+  const entries=query?allEntries.filter(row=>row.name.toLocaleLowerCase().includes(query)):allEntries.slice(featuredCount);
   const pageCount=Math.max(1,Math.ceil(entries.length/pageSize));
   const index=Math.min(page,pageCount-1);
   return <section className="panel community-board">
@@ -27,11 +49,12 @@ export function Leaderboard({data}:{data:RewardsData}){
     <div className="board-controls">{data.role==='COORDINATOR'&&<div className="request-filters" aria-label="Leaderboard role">
       <button type="button" aria-pressed={board==='DONOR'} onClick={()=>{setSelected('DONOR');setPage(0)}}>Donors</button><button type="button" aria-pressed={board==='VOLUNTEER'} onClick={()=>{setSelected('VOLUNTEER');setPage(0)}}>Volunteers</button>
     </div>}
-    <label>Search contributors<input type="search" value={search} onChange={event=>{setSearch(event.target.value);setPage(0)}} placeholder="Search visible names"/></label></div>
-    {!entries.length?<p className="empty">{search?'No visible contributors match that name.':'There are no visible entries for this role yet.'}</p>:
-      <ol className="leaderboard motion-reveal" start={index*pageSize+1}>{entries.slice(index*pageSize,(index+1)*pageSize).map((row,rowIndex)=><li className={row.isYou?'is-you':''} key={index*pageSize+rowIndex}>
-        <span className={'rank-medal '+(row.rank?'rank-'+row.rank:'rank-start')}>{row.rank?'#'+row.rank:'—'}</span><LeaderboardAvatar name={row.name} photoUrl={row.photoUrl}/>
-        <div><strong>{row.name}{row.isYou?' (you)':''}</strong><small>{row.badge} · {row.contributions} confirmed</small></div><b>{row.points}<small>points</small></b>
+    <label>Search contributors<input type="search" value={search} onChange={event=>{setSearch(event.target.value);setPage(0)}} placeholder="Name"/></label></div>
+    <RecognitionPodium entries={featured}/>
+    {!entries.length?(query||!featured.length)&&<p className="empty">{query?'No visible contributors match that name.':'There are no visible entries for this role yet.'}</p>:
+      <ol className="leaderboard recognition-list motion-reveal" start={featured.length+index*pageSize+1}>{entries.slice(index*pageSize,(index+1)*pageSize).map((row,rowIndex)=><li className={row.isYou?'is-you':''} key={index*pageSize+rowIndex}>
+        <span className={'rank-medal '+(row.rank?'rank-'+row.rank:'rank-start')} aria-label={row.rank?'Rank '+row.rank:'Unranked'}>{row.rank?'#'+row.rank:'—'}</span><LeaderboardAvatar name={row.name} photoUrl={row.photoUrl}/>
+        <div><strong>{row.name}{row.isYou?' (you)':''}</strong><small>{row.badge} · {row.contributions} confirmed</small></div><b>{row.points.toLocaleString()}<small>points</small></b>
       </li>)}</ol>}
       {pageCount>1&&<div className="audit-pagination"><button type="button" className="secondary" disabled={index===0} onClick={()=>setPage(index-1)}>Previous</button><span>Page {index+1} of {pageCount}</span><button type="button" className="secondary" disabled={index+1===pageCount} onClick={()=>setPage(index+1)}>Next</button></div>}
   </section>;

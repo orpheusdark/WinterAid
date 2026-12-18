@@ -3,6 +3,7 @@ import type {ReactNode} from 'react';
 import {Logo,NavIcon} from './Brand';
 import {screenLabels} from './navigation';
 import {Modal} from './ItemUI';
+import {NavbarTheme} from './Appearance';
 
 type ShellProps={view:string;tabs:string[];tools:string[];navigate:(page:string)=>void;campaign:string;
   campaigns:{id:string;name:string;joined?:boolean}[];selectCampaign:(id:string)=>void;busy:boolean;loading:boolean;
@@ -80,6 +81,7 @@ export function AppShell({view,tabs,tools,navigate,campaign,campaigns,selectCamp
           <button type="button" className="topbar-icon command-trigger" aria-label="Find in WinterAid" title="Find in WinterAid (Ctrl or Cmd + K)" onClick={()=>setPalette(true)}><NavIcon name="Discover"/></button>
           <button type="button" className="topbar-icon topbar-refresh" aria-label="Refresh data" title="Refresh data" disabled={loading||busy} onClick={refresh}><NavIcon name="Refresh"/></button>
           <button type="button" className="topbar-icon" aria-label={notificationCount?`Notifications, ${notificationCount} unread`:'Notifications'} title="Notifications" onClick={openNotifications}><NavIcon name="Notifications"/>{notificationCount>0&&<span className="notification-dot" aria-hidden="true"/>}</button>
+          <NavbarTheme/>
           <details ref={profileMenu} className="topbar-profile" onKeyDown={event=>{if(event.key==='Escape'){profileMenu.current?.removeAttribute('open');profileMenu.current?.querySelector('summary')?.focus()}}}>
             <summary aria-label="Account menu"><Avatar name={profile?.displayName??'WinterAid'} photoUrl={profile?.photoUrl}/></summary>
             <div className="account-popover"><strong>{profile?.displayName??'WinterAid'}</strong>{profile&&<small>{profile.role.toLowerCase()}</small>}

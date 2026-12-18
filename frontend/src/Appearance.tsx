@@ -1,4 +1,5 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
+import {NavIcon} from './Brand';
 
 type Theme = 'light'|'dark'|'system';
 const themeKey='winteraid-theme';
@@ -11,18 +12,41 @@ function savedTheme():Theme {
   return 'system';
 }
 
-export function ThemeControl(){
+function useThemePreference(){
   const [theme,setTheme]=useState(savedTheme);
   function change(next:Theme){
     setTheme(next);
     document.documentElement.dataset.theme=next;
     try {localStorage.setItem(themeKey,next)} catch { /* The current tab still uses the selection. */ }
   }
+  return [theme,change] as const;
+}
+
+export function ThemeControl(){
+  const [theme,change]=useThemePreference();
   return <label className="theme-control">Color theme
     <select value={theme} onChange={event=>change(event.target.value as Theme)}>
       <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
     </select>
   </label>;
+}
+
+export function NavbarTheme(){
+  const [theme,change]=useThemePreference();
+  const menu=useRef<HTMLDetailsElement>(null);
+  const summary=useRef<HTMLElement>(null);
+  const choices=[['system','System'],['light','Light'],['dark','Dark']] as const;
+  function close(){menu.current?.removeAttribute('open');summary.current?.focus()}
+  return <details ref={menu} className="topbar-profile topbar-theme" onKeyDown={event=>{if(event.key==='Escape')close()}}>
+    <summary ref={summary} className="topbar-icon" aria-label={'Color theme · '+theme} title="Color theme">
+      <span className="navbar-theme-sun"><NavIcon name="Sun"/></span>
+      <span className="navbar-theme-moon"><NavIcon name="Moon"/></span>
+    </summary>
+    <div className="account-popover theme-popover" aria-label="Color theme options">
+      <strong>Color theme</strong>
+      {choices.map(([value,label])=><button type="button" key={value} aria-pressed={theme===value} onClick={()=>{change(value);close()}}>{label}{theme===value&&<span aria-hidden="true">✓</span>}</button>)}
+    </div>
+  </details>;
 }
 
 export function useLaunchScreen(ready:boolean){

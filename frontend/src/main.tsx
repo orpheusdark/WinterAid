@@ -6,7 +6,7 @@ import './design.css';
 import {AppShell} from './AppShell';
 import {DashboardHero,ProgressIndicator,RecentUpdates,ScreenSkeleton,StatCards} from './Dashboard';
 import type {Stat} from './Dashboard';
-import {ThemeControl,useLaunchScreen} from './Appearance';
+import {useLaunchScreen} from './Appearance';
 import {Auth} from './Authentication';
 import {Logo,NavIcon} from './Brand';
 import {RequestList,ShelterRequests} from './Requests';
@@ -16,7 +16,6 @@ import {IncomingDeliveryDialog} from './DeliveryTracking';
 import type {IncomingDeliveryAlert} from './DeliveryTracking';
 import {RoleHome} from './RoleHome';
 import {campaignNavigation,screenLabels} from './navigation';
-import {SeasonalPreference} from './SeasonalSnowfall';
 import type {CampaignDirectory} from './Campaigns';
 import type {CommandBody,Category,Pledge,Need,Notice,SupportRequest,Task,Listing,RewardsData,ChatTarget} from './types';
 import {clearSession,restoreSession,renewSession,cognito} from './auth';
@@ -350,7 +349,6 @@ function App(){
             <Section title="Campaign participation" action={<button className="secondary" type="button" onClick={()=>navigate('Campaigns')}>Browse campaigns</button>}>
               {directory?<ul className="profile-campaigns">{directory.campaigns.filter(entry=>entry.joined).map(entry=><li key={entry.id}><span><strong>{entry.name}</strong><small>{entry.role?label(entry.role):'Member'} · {entry.active?'Active':'Coordinator review pending'}</small></span>{entry.id===campaign?<span className="badge badge-normal">Selected</span>:<button className="text-button" type="button" disabled={busy} onClick={()=>selectCampaign(entry.id)}>Open campaign</button>}</li>)}</ul>:<p className="field-help">Campaign memberships are loading.</p>}
             </Section>
-            <Section title="Appearance"><ThemeControl/><SeasonalPreference/></Section>
             <Rewards key={campaign+data.member.role} data={data.rewards} busy={busy} command={command} onLeaderboard={()=>navigate('Leaderboard')} onDownloadCertificate={downloadCertificate}/>
             <Section title="Email notifications" detail="Receive opt-in message and confirmed-delivery notifications. Private message contents stay inside WinterAid."><div className="preference-row"><div><strong>Campaign activity emails</strong><p>{data.emailEnabled?'Choose whether WinterAid emails you about campaign activity.':'Email notifications are awaiting AWS SES production access. In-app messages work now.'}</p></div><button className={'toggle '+(member?.emailNotifications?'on':'')} role="switch" aria-label="Campaign activity email notifications" aria-checked={!!member?.emailNotifications} disabled={busy||!data.emailEnabled} onClick={()=>command('preferences',{emailNotifications:!member?.emailNotifications})}><span/></button></div></Section>
 

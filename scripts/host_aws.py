@@ -24,6 +24,7 @@ def main():
     parser.add_argument('--stack', default='winteraid-dev')
     parser.add_argument('--region', default='ap-southeast-2')
     parser.add_argument('--profile')
+    parser.add_argument('--frontend-only', action='store_true', help='Publish to existing Amplify hosting with an already configured browser origin')
     args = parser.parse_args()
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
     cf = session.client('cloudformation')
@@ -42,6 +43,8 @@ def main():
             for app in page['apps'] if app.get('tags', {}).get('WinterAidStack') == stack_id]
     if len(apps) > 1:
         raise SystemExit('Multiple hosting apps found for this stack; resolve before retrying.')
+    if args.frontend_only and not apps:
+        raise SystemExit('Set up the Amplify hosting app before publishing a frontend-only update.')
     app = apps[0] if apps else amplify.create_app(
         name=name, platform='WEB', tags={'WinterAidStack': stack_id},
         customRules=[{'source': '/<*>', 'target': '/index.html', 'status': '404-200'}])['app']
@@ -50,9 +53,13 @@ def main():
     try:
         amplify.get_branch(appId=app_id, branchName=branch)
     except amplify.exceptions.NotFoundException:
+        if args.frontend_only:
+            raise SystemExit('Set up the Amplify demo branch before publishing a frontend-only update.')
         amplify.create_branch(appId=app_id, branchName=branch, stage='DEVELOPMENT',
                               enableAutoBuild=False)
     origin = f"https://{branch}.{app['defaultDomain']}"
+    if args.frontend_only and not any(p['ParameterKey']=='AllowedOrigin' and p['ParameterValue']==origin for p in stack['Parameters']):
+        raise SystemExit('The existing API browser origin must match this Amplify branch.')
     deployment = amplify.create_deployment(appId=app_id, branchName=branch)
     with tempfile.TemporaryDirectory() as temp:
         archive = Path(temp) / 'frontend.zip'
@@ -71,10 +78,11 @@ def main():
         raise SystemExit('Amplify still deploying; inspect the console before retrying.')
     # Repackage the source template so SAM regenerates the API definition.
     # Keep the deployed template and its allowed origin in sync on every update.
-    update = [sys.executable, str(ROOT / 'scripts/deploy_windows.py'),
-              '--stack', args.stack, '--region', args.region, '--allowed-origin', origin]
-    if args.profile: update.extend(['--profile', args.profile])
-    subprocess.run(update, check=True)
+    if not args.frontend_only:
+        update = [sys.executable, str(ROOT / 'scripts/deploy_windows.py'),
+                  '--stack', args.stack, '--region', args.region, '--allowed-origin', origin]
+        if args.profile: update.extend(['--profile', args.profile])
+        subprocess.run(update, check=True)
     # Public evidence only. Functional role/concurrency smoke tests are separate.
     with urllib.request.urlopen(outputs['ApiBaseUrl'] + '/health', timeout=30) as response:
         if not json.load(response).get('ok'): raise SystemExit('API health check failed')
