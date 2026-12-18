@@ -112,15 +112,34 @@ function App(){
   useEffect(()=>{if(!session)return;const timer=setTimeout(()=>{void renewSession(session).then(setSession).catch(()=>{clearSession();setSession(null)})},Math.max(1000,session.expiresAt-Date.now()-60000));return()=>clearTimeout(timer)},[session]);
   function signOut(){if(session?.refreshToken)void cognito('RevokeToken',{Token:session.refreshToken}).catch(()=>{});clearSession();setSession(null)}
 
-  async function api<T>(path:string,method='GET',body?:CommandBody,key?:string):Promise<T>{
+  async function authenticatedRequest(path:string,method='GET',body?:CommandBody,key?:string){
     if(authentication.current!==(token||actor))throw new Error('Your session changed. Please retry.');
     const headers:Record<string,string>={'Content-Type':'application/json'};
     if(local)headers['X-Demo-Actor']=actor;else headers.Authorization='Bearer '+token;
     if(key)headers['Idempotency-Key']=key;
-    const response=await fetch(base+(path.startsWith('/v1/')?path:route+path),{method,headers,...(body?{body:JSON.stringify(body)}:{})});
+    return fetch(base+(path.startsWith('/v1/')?path:route+path),{method,headers,...(body?{body:JSON.stringify(body)}:{})});
+  }
+  async function api<T>(path:string,method='GET',body?:CommandBody,key?:string):Promise<T>{
+    const response=await authenticatedRequest(path,method,body,key);
     const json=await response.json().catch(()=>({ok:false,error:{message:'API response could not be read'}}));
     if(!response.ok||!json.ok)throw new ApiFailure(response.status,json.error?.message||'Request failed');
     return json.data;
+  }
+  async function downloadCertificate(){
+    const response=await authenticatedRequest('/certificate');
+    if(!response.ok){
+      const json=await response.json().catch(()=>null);
+      throw new Error(json?.error?.message||'The certificate could not be downloaded. Try again shortly.');
+    }
+    const pdf=await response.blob();
+    if(pdf.type!=='application/pdf'||!pdf.size)throw new Error('The certificate could not be read. Try again shortly.');
+    if(authentication.current!==(token||actor)||selectedCampaign.current!==campaign)return;
+    const url=URL.createObjectURL(pdf);
+    const link=document.createElement('a');
+    link.href=url;link.download='winteraid-contribution-certificate.pdf';
+    document.body.append(link);
+    link.click();link.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(url),60000);
   }
   async function loadDirectory(){const next=await api<CampaignDirectory>('/v1/campaigns');if(authentication.current===(token||actor))setDirectory(next)}
   useEffect(()=>{let active=true;setDirectory(null);if(enabled)void api<CampaignDirectory>('/v1/campaigns').then(next=>{if(active)setDirectory(next)}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[actor,token]);
@@ -332,7 +351,7 @@ function App(){
               {directory?<ul className="profile-campaigns">{directory.campaigns.filter(entry=>entry.joined).map(entry=><li key={entry.id}><span><strong>{entry.name}</strong><small>{entry.role?label(entry.role):'Member'} · {entry.active?'Active':'Coordinator review pending'}</small></span>{entry.id===campaign?<span className="badge badge-normal">Selected</span>:<button className="text-button" type="button" disabled={busy} onClick={()=>selectCampaign(entry.id)}>Open campaign</button>}</li>)}</ul>:<p className="field-help">Campaign memberships are loading.</p>}
             </Section>
             <Section title="Appearance"><ThemeControl/><SeasonalPreference/></Section>
-            <Rewards key={campaign+data.member.role} data={data.rewards} busy={busy} command={command} onLeaderboard={()=>navigate('Leaderboard')}/>
+            <Rewards key={campaign+data.member.role} data={data.rewards} busy={busy} command={command} onLeaderboard={()=>navigate('Leaderboard')} onDownloadCertificate={downloadCertificate}/>
             <Section title="Email notifications" detail="Receive opt-in message and confirmed-delivery notifications. Private message contents stay inside WinterAid."><div className="preference-row"><div><strong>Campaign activity emails</strong><p>{data.emailEnabled?'Choose whether WinterAid emails you about campaign activity.':'Email notifications are awaiting AWS SES production access. In-app messages work now.'}</p></div><button className={'toggle '+(member?.emailNotifications?'on':'')} role="switch" aria-label="Campaign activity email notifications" aria-checked={!!member?.emailNotifications} disabled={busy||!data.emailEnabled} onClick={()=>command('preferences',{emailNotifications:!member?.emailNotifications})}><span/></button></div></Section>
 
             {member?.role==='COORDINATOR'&&<Section title="Campaign tools"><div className="account-tools"><button className="secondary" onClick={()=>setView('Setup')}>Campaign setup</button><button className="secondary" onClick={()=>setView('Allocation')}>Plan deliveries</button><button className="secondary" onClick={()=>setView('Members')}>Member approvals</button><button className="secondary" onClick={()=>setView('Discover')}>Explore campaign needs</button><button className="secondary" onClick={()=>setView('Activity')}>Campaign activity</button></div></Section>}

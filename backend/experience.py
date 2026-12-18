@@ -21,8 +21,8 @@ def team_rooms(rows,actor):
 BADGES=[(0,'Getting started'),(1,'First warmth'),(25,'Warmth builder'),(100,'Community champion'),(500,'Winter hero')]
 VOLUNTEER_BADGES=[(0,'Getting started'),(10,'First delivery'),(100,'Helping hands'),(500,'Reliable volunteer'),(1000,'Winter ally')]
 
-def reward_data(rows,actor,avatar_url=None):
-    people=active_people(rows);pledges={p['id']:p for p in entities(rows,'PLEDGE#')}
+def receipt_awards(rows):
+    pledges={p['id']:p for p in entities(rows,'PLEDGE#')}
     awards={'DONOR':{},'VOLUNTEER':{}}
     remaining={pid:min(int(p.get('accepted',0)),int(p.get('deliveredQty',0))) for pid,p in pledges.items()}
     completed=sorted((t for t in entities(rows,'TASK#') if t['status']=='COMPLETED'),key=lambda t:(t.get('completedAt',0),t['id']))
@@ -40,6 +40,11 @@ def reward_data(rows,actor,avatar_url=None):
             amount=min(int(part['quantity']),remaining[pledge['id']]);remaining[pledge['id']]-=amount
             if amount<=0:continue
             awards['DONOR'].setdefault(part['donorSub'],[]).append({'id':task['id']+':'+pledge['id'],'kind':'DONATION','taskId':task['id'],'pledgeId':pledge['id'],'title':pledge.get('title','Donation'),'quantity':amount,'points':amount,'confirmedAt':task.get('completedAt'),'shelterName':shelter})
+    return awards
+
+def reward_data(rows,actor,avatar_url=None):
+    people=active_people(rows)
+    awards=receipt_awards(rows)
     def badge_for(role,points):return next(name for threshold,name in reversed(VOLUNTEER_BADGES if role=='VOLUNTEER' else BADGES) if points>=threshold)
     viewer_role=people.get(actor,{}).get('role')
     visible_roles=('DONOR','VOLUNTEER') if viewer_role=='COORDINATOR' else (viewer_role,) if viewer_role in awards else ()

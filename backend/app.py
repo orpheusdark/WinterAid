@@ -1,11 +1,12 @@
 """HTTP API Lambda: no local demo actor bypass in AWS."""
-import json,os,re
+import base64,json,os,re
 from storage import DynamoStore,Conflict
 from service import Service,ApiError,canonical,guard
 from photos import S3Photos
 from identity import CognitoIdentity
 from maps import AmazonMaps,DynamoMapCache
 from campaigns import Campaigns,DynamoCampaignRepository
+from certificates import PDF_HEADERS
 
 def dispatch(service,actor,method,path,headers,body):
     if method=="GET" and path=="/health": return 200,{"ok":True,"service":"WinterAid"}
@@ -29,6 +30,7 @@ def dispatch(service,actor,method,path,headers,body):
         guard(match,404,'NOT_FOUND','Unknown map route')
         return 200,{'ok':True,'data':service.map_route(actor,*match.groups())}
     if method=="GET" and route=="/overview": return 200,{"ok":True,"data":service.overview(actor)}
+    if method=='GET' and route=='/certificate':return 200,service.contribution_certificate(actor)
     if method=='GET' and route.startswith('/audit/'):
         match=re.fullmatch(r'/audit/(activity|inventory)(?:/([0-9]{1,16}))?',route)
         guard(match,404,'NOT_FOUND','Unknown audit view')
@@ -92,4 +94,6 @@ def handler(event,context):
     except Exception as e:
         print(json.dumps({"event":"request_failed","type":type(e).__name__,"requestId":getattr(context,"aws_request_id","unknown")}))
         status,payload=500,{"ok":False,"error":{"code":"INTERNAL","message":"Request failed; retry safely"}}
+    if isinstance(payload,bytes):
+        return {'statusCode':status,'headers':PDF_HEADERS,'isBase64Encoded':True,'body':base64.b64encode(payload).decode('ascii')}
     return {"statusCode":status,"headers":{"content-type":"application/json"},"body":canonical(payload)}

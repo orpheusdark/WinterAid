@@ -58,10 +58,20 @@ function ActivityHeatmap({awards}:{awards:RewardsData['awards']}){
   </section>;
 }
 
-export function Rewards({data,busy,command,onLeaderboard}:{data:RewardsData;busy:boolean;command:Command;onLeaderboard?:()=>void}){
+export function Rewards({data,busy,command,onLeaderboard,onDownloadCertificate}:{data:RewardsData;busy:boolean;command:Command;onLeaderboard?:()=>void;onDownloadCertificate?:()=>Promise<void>}){
+  const [downloading,setDownloading]=useState(false);
+  const [downloadError,setDownloadError]=useState('');
   if(!data.eligible||!recognized.includes(data.role))return null;
   const volunteer=data.role==='VOLUNTEER';
   const next=data.nextBadge;
+  const hasConfirmedContribution=data.awards.some(award=>award.quantity>0&&Number(award.confirmedAt)>0);
+  async function download(){
+    if(downloading||!onDownloadCertificate)return;
+    setDownloading(true);setDownloadError('');
+    try{await onDownloadCertificate()}
+    catch(error){setDownloadError((error as Error).message)}
+    finally{setDownloading(false)}
+  }
   return <div className="profile-rewards">
     <section className="panel profile-points">
       <div className="profile-points-top"><div><h2>{data.badge}</h2><p>{volunteer?'Delivery work earns points when the shelter confirms receipt.':'Your donations earn points when accepted goods reach a shelter.'}</p></div><div className="profile-points-total"><strong>{data.points.toLocaleString()}</strong><span>{volunteer?'Helping points':'Warmth points'}</span></div></div>
@@ -70,6 +80,12 @@ export function Rewards({data,busy,command,onLeaderboard}:{data:RewardsData;busy
       {onLeaderboard&&<button type="button" className="secondary" onClick={onLeaderboard}>View leaderboard</button>}
       <div className="leaderboard-choice"><div><strong>Show my profile on my role’s leaderboard</strong><p>Your visible entry includes your first name, last initial and profile photo. You can hide the entry and keep your personal points and history.</p></div><button className={'toggle '+(data.optedIn?'on':'')} role="switch" aria-label="Show my leaderboard entry" aria-checked={data.optedIn} disabled={busy} onClick={()=>command('leaderboard_preferences',{enabled:!data.optedIn})}><span/></button></div>
     </section>
+    {onDownloadCertificate&&<section className="panel profile-certification">
+      <div className="panel-head"><div><h2>Contribution certificate</h2><p>{hasConfirmedContribution?'Download a PDF for your shelter-confirmed contributions in this campaign.':'Your certificate becomes available after a shelter confirms your first contribution.'}</p></div>
+        {hasConfirmedContribution&&<button className="primary" type="button" disabled={busy||downloading} onClick={()=>void download()}>{downloading?'Preparing PDF…':'Download certificate (PDF)'}</button>}
+      </div>
+      {downloadError&&<p role="alert" className="danger-text">{downloadError}</p>}
+    </section>}
     <ActivityHeatmap awards={data.awards}/>
     <section className="panel"><div className="panel-head"><h2>Your contribution history</h2></div>
       {!data.awards.length?<p className="empty">Contributions appear here after a shelter confirms receipt.</p>:<div className="award-history">{data.awards.map(award=><article key={award.id}><span className="award-icon" aria-hidden="true">✦</span><div><strong>{award.title}</strong><p>{award.quantity} units {volunteer?'helped deliver to':'reached'} {award.shelterName}</p><small>{award.confirmedAt?new Date(award.confirmedAt).toLocaleString():'Confirmed delivery receipt'} · #{award.taskId.slice(0,6).toUpperCase()}</small></div><b>+{award.points}</b></article>)}</div>}

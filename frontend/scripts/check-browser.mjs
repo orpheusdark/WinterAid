@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -169,6 +169,20 @@ try{
   await click('dialog button','Confirm exact receipt');await click('dialog button','Confirm receipt');
   await waitFor(`document.querySelector('.tracking-current h3')?.textContent==='Receipt confirmed'`);
   await click('dialog [aria-label="Close details"]');
+
+  await role('demo-volunteer-one','Volunteer home');
+  await click('summary[aria-label="Account menu"]');await click('.account-popover button','Profile and preferences');
+  await contains('Contribution certificate');
+  const downloads=await mkdtemp(join(profile,'downloads-'));
+  await call('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
+  await click('.profile-certification button','Download certificate');
+  let certificate;
+  for(let attempt=0;attempt<70;attempt++){
+    certificate=await readFile(join(downloads,'winteraid-contribution-certificate.pdf')).catch(()=>undefined);
+    if(certificate)break;
+    await delay(100);
+  }
+  assert(certificate?.subarray(0,5).toString()==='%PDF-','Expected the browser to download an actual certificate PDF');
 
   await role('demo-donor','Your giving home');await nav('Chats');
   await click('.chat-list-row','Coordinator');

@@ -4,7 +4,7 @@ from decimal import Decimal
 from domain.optimizer import optimize,greedy
 from storage import Conflict
 from catalog import categories,allowed_sku
-from experience import team_rooms,reward_data
+from experience import team_rooms,reward_data,receipt_awards
 
 SKUS={"BLANKET","JACKET","SWEATER","SOCK_PAIR"}
 PRIORITIES={"NORMAL","HIGH","CRITICAL"}
@@ -200,6 +200,28 @@ class Service:
         m=rows.get("MEMBER#"+actor)
         guard(m and m.get("active"),403,"FORBIDDEN","No active campaign membership")
         return m
+    def contribution_certificate(self,actor):
+        from certificates import ContributionCertificate,UnsupportedCertificateText,render_certificate
+
+        rows=self.store.snapshot()
+        member=self.member(rows,actor)
+        require(member,'DONOR','VOLUNTEER')
+        role=member['role']
+        awards=[award for award in receipt_awards(rows)[role].get(actor,[])
+                if award.get('confirmedAt') and int(award['confirmedAt'])>0 and award['quantity']>0]
+        guard(awards,409,'NO_CONFIRMED_CONTRIBUTIONS','A certificate is available after a shelter confirms your first contribution')
+        campaign=rows['META']
+        name=member['displayName']
+        campaign_name=campaign.get('name') or 'WinterAid relief campaign'
+        dates=[int(award['confirmedAt']) for award in awards]
+        sources=sorted((award['id'],award['quantity'],int(award['confirmedAt'])) for award in awards)
+        reference=hashlib.sha256(canonical([self.store.campaign_id,actor,role,name,campaign_name,sources]).encode()).hexdigest()[:16].upper()
+        certificate=ContributionCertificate(name,campaign_name,role,
+            len({award.get('pledgeId',award['taskId']) for award in awards}),sum(award['quantity'] for award in awards),
+            min(dates),max(dates),reference,campaign.get('mode')!='LIVE')
+        try:return render_certificate(certificate)
+        except UnsupportedCertificateText as error:
+            raise ApiError(422,'CERTIFICATE_TEXT_UNSUPPORTED','This name contains characters the current certificate fonts cannot print. Contact WinterAid Support for help.') from error
     def overview(self,actor):
         rows=self.store.snapshot();m=self.member(rows,actor);role=m['role']
         all_tasks=values(rows,'TASK#');all_pledges=values(rows,'PLEDGE#')

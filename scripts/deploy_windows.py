@@ -1,13 +1,10 @@
-"""Deploy existing SAM infrastructure with AWS CLI; SAM installation is optional.
-
-Packages standard-library application code (boto3 is in the Lambda runtime).
-Uses a private deployment bucket and the authenticated WinterAid profile.
-"""
+"""Package Python 3.12 Lambda code and deploy with AWS CLI on Windows or CloudShell."""
 import argparse
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import boto3
@@ -67,6 +64,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix='winteraid-package-',dir=root/'artifacts') as temporary:
         staged=Path(temporary)
         shutil.copytree(root/'backend',staged/'backend',ignore=shutil.ignore_patterns('__pycache__','tests','*.pyc'))
+        subprocess.run([sys.executable,'-m','pip','install','--disable-pip-version-check','--no-compile','--only-binary=:all:',
+            '--platform','manylinux_2_28_x86_64','--platform','manylinux2014_x86_64',
+            '--implementation','cp','--python-version','3.12','--abi','cp312',
+            '--target',str(staged/'backend'),'-r',str(root/'backend/certificate-requirements.txt')],check=True)
+        # Stable timestamps keep repeated packaging of the same dependency set reproducible.
+        for file in (staged/'backend').rglob('*'):
+            if file.is_file():os.utime(file,(1704067200,1704067200))
         (staged/'infrastructure').mkdir()
         source=staged/'infrastructure/template.yaml'
         shutil.copyfile(root/'infrastructure/template.yaml',source)

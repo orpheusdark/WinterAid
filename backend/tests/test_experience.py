@@ -1,8 +1,9 @@
-import copy,unittest
+import base64,copy,unittest
 from unittest.mock import patch
 from fixtures import fixture
 from storage import MemoryStore
 from service import Service,ApiError
+from app import handler,invoke
 
 class ExperienceTests(unittest.TestCase):
     def setUp(self):
@@ -55,6 +56,44 @@ class ExperienceTests(unittest.TestCase):
         self.assertNotIn('handoverCode',self.service.overview('demo-donor')['pledges'][0]['tracking'][0])
         with self.assertRaises(ApiError):self.cmd('verify_handover',{'id':self.task,'code':code},'demo-volunteer-two')
         self.verify();self.assertNotIn('handoverCode',self.service.overview('demo-shelter-x')['tasks'][0])
+    def test_certificates_use_own_dated_receipts_and_exclude_unconfirmed_contributions(self):
+        self.prepare();self.arrive();self.verify()
+        for actor in ('demo-donor','demo-volunteer-one'):
+            with self.assertRaises(ApiError) as error:self.service.contribution_certificate(actor)
+            self.assertEqual(error.exception.code,'NO_CONFIRMED_CONTRIBUTIONS')
+        body={'id':self.task,'confirmedQty':self.quantity}
+        self.cmd('confirm',body,'demo-shelter-x','certificate-receipt-key')
+        self.cmd('confirm',body,'demo-shelter-x','certificate-receipt-key')
+        unconfirmed=self.cmd('pledge',{'centerId':self.center,'sku':'BLANKET','qty':10},'demo-donor')['id']
+        self.cmd('receive',{'id':unconfirmed,'accepted':5})
+        before=self.store.snapshot()
+        with patch('certificates.render_certificate',return_value=b'%PDF-example') as render:
+            for actor,role in (('demo-donor','DONOR'),('demo-volunteer-one','VOLUNTEER')):
+                self.assertEqual(self.service.contribution_certificate(actor),b'%PDF-example')
+                record=render.call_args.args[0]
+                self.assertEqual((record.role,record.contributions,record.units),(role,1,self.quantity))
+                self.assertGreater(record.last_receipt_ms,0)
+                self.assertFalse(record.practice)
+            for actor,code in (('another-donor','NO_CONFIRMED_CONTRIBUTIONS'),('demo-volunteer-two','NO_CONFIRMED_CONTRIBUTIONS'),('demo-coordinator','FORBIDDEN'),('demo-shelter-x','FORBIDDEN')):
+                with self.assertRaises(ApiError) as error:self.service.contribution_certificate(actor)
+                self.assertEqual(error.exception.code,code)
+            self.assertEqual(render.call_count,2)
+        self.assertEqual(self.store.snapshot(),before)
+
+    def test_certificate_endpoint_protects_scope_and_sends_uncached_binary_pdf(self):
+        self.prepare();self.complete()
+        path='/v1/campaigns/winter-demo/certificate'
+        self.assertEqual(invoke(self.service,None,'GET',path,{},{})[0],401)
+        self.assertEqual(invoke(self.service,'demo-donor','GET','/v1/campaigns/other/certificate',{},{})[0],404)
+        event={'rawPath':path,'requestContext':{'http':{'method':'GET'},'authorizer':{'jwt':{'claims':{'sub':'demo-donor','token_use':'access'}}}}}
+        with patch.dict('os.environ',{'CAMPAIGN_ID':'winter-demo','TABLE_NAME':'test'}),patch('app.DynamoCampaignRepository') as repo:
+            repo.return_value.store.return_value=self.store
+            response=handler(event,None)
+        self.assertEqual(response['statusCode'],200)
+        self.assertTrue(response['isBase64Encoded'])
+        self.assertTrue(base64.b64decode(response['body']).startswith(b'%PDF-'))
+        self.assertEqual(response['headers']['content-type'],'application/pdf')
+        self.assertEqual(response['headers']['cache-control'],'private, no-store')
     def test_wrong_code_attempts_are_durable_idempotent_and_lock_at_five(self):
         self.prepare()
         with patch('service.secrets.randbelow',side_effect=[123456,654321]):
