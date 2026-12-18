@@ -6,6 +6,11 @@ Parameters:
     Type: String
     Default: http://localhost:5173
     Description: Exact browser origin, change to Amplify HTTPS URL after deploying the web app
+  AdditionalAllowedOrigin:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+    Description: Optional second HTTPS browser origin, for an existing hosting link
   CampaignId:
     Type: String
     Default: winter-demo
@@ -27,6 +32,8 @@ Parameters:
     Default: 'false'
     Description: Enable only after SES confirms production access in this region
 Conditions:
+  HasAdditionalOrigin: !Not [!Equals [!Ref AdditionalAllowedOrigin, '']]
+  MapsWithAdditionalOrigin: !And [!Condition MapsEnabled, !Condition HasAdditionalOrigin]
   MapsEnabled: !Equals [!Ref EnableMaps, 'true']
   RecoveryEnabled: !Equals [!Ref EnableRecovery, 'true']
   EmailConfigured: !Not [!Equals [!Ref NotificationSender, '']]
@@ -56,6 +63,7 @@ Resources:
         AllowResources: [!Sub 'arn:${AWS::Partition}:geo-maps:${AWS::Region}::provider/default']
         AllowReferers:
           - !If [MapsEnabled, !Sub '${AllowedOrigin}/*', 'https://maps-disabled.invalid/']
+          - !If [MapsWithAdditionalOrigin, !Sub '${AdditionalAllowedOrigin}/*', !Ref 'AWS::NoValue']
   DonationPhotos:
     Type: AWS::S3::Bucket
     Properties:
@@ -73,7 +81,7 @@ Resources:
               SSEAlgorithm: AES256
       CorsConfiguration:
         CorsRules:
-          - AllowedOrigins: [!Ref AllowedOrigin]
+          - AllowedOrigins: !If [HasAdditionalOrigin, [!Ref AllowedOrigin, !Ref AdditionalAllowedOrigin], [!Ref AllowedOrigin]]
             AllowedMethods: [GET,POST,HEAD]
             AllowedHeaders: ['*']
             MaxAge: 300
@@ -216,7 +224,9 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       CorsConfiguration:
-        AllowOrigins: [!Ref AllowedOrigin]
+        AllowOrigins:
+          - !Ref AllowedOrigin
+          - !If [HasAdditionalOrigin, !Ref AdditionalAllowedOrigin, !Ref 'AWS::NoValue']
         AllowMethods: [GET,POST,OPTIONS]
         AllowHeaders: [Authorization,Content-Type,Idempotency-Key]
         ExposeHeaders: [Content-Disposition]
