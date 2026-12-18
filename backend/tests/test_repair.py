@@ -50,13 +50,44 @@ class RepairTests(unittest.TestCase):
     def test_in_transit_custody_is_held(self):
         self.cmd('claim', {'id': self.task['id'], 'canCarry': True}, 'demo-volunteer-one')
         self.cmd('pickup', {'id': self.task['id'], 'confirmedQty': 40})
-        self.disrupt()
+        with self.assertRaises(ApiError) as error:self.disrupt()
+        self.assertEqual(error.exception.code,'DELIVERY_IN_CUSTODY')
+        self.store._items['REQ#'+self.task['requirementId']]['externalReceived']=25  # Older records can already contain a hold.
         before = copy.deepcopy(self.store.snapshot())
         plan = self.svc.repair_preview('demo-coordinator')
         self.assertFalse(plan['releases'])
         self.assertEqual(plan['holds'][0]['quantity'], 25)
         with self.assertRaises(ApiError): self.cmd('repair', plan)
         self.assertEqual(before, self.store.snapshot())
+
+    def test_inventory_audit_records_atomic_movement_and_preserves_role_scope(self):
+        task_id=self.task['id']
+        self.cmd('claim',{'id':task_id,'canCarry':True},'demo-volunteer-one')
+        self.cmd('pickup',{'id':task_id,'confirmedQty':40})
+        self.cmd('pickup',{'id':task_id,'confirmedQty':40})
+        with self.assertRaises(ApiError):self.svc.audit('demo-donor',True)
+        entries=self.svc.audit('demo-coordinator',True)['entries']
+        self.assertEqual([event['action'] for event in entries],['pickup','approve'])
+        self.assertEqual(entries[0]['reference'],task_id)
+        self.assertEqual(entries[0]['inventory'][0]['counts'],{'reserved':{'before':40,'after':0},'inTransit':{'before':0,'after':40}})
+
+    def test_unassigned_volunteer_and_donor_only_see_public_shelter_label(self):
+        shelter_id=self.task['shelterId']
+        self.store._items['SHELTER#'+shelter_id].update(address='Checked private handover address',latitudeE6=22329328)
+        def site(actor):return next(s for s in self.svc.overview(actor)['shelters'] if s['id']==shelter_id)
+        self.assertNotIn('address',site('demo-donor'))
+        self.assertNotIn('latitudeE6',site('demo-volunteer-one'))
+        self.cmd('claim',{'id':self.task['id'],'canCarry':True},'demo-volunteer-one')
+        self.assertEqual(site('demo-volunteer-one')['latitudeE6'],22329328)
+        self.assertNotIn('address',site('demo-volunteer-two'))
+        self.cmd('release',{'id':self.task['id']},'demo-volunteer-one')
+        self.assertNotIn('address',site('demo-volunteer-one'))
+
+    def test_closed_campaign_finishes_existing_assignment_but_blocks_new_intake(self):
+        self.store._items['META']['status']='COMPLETED'
+        with self.assertRaises(ApiError) as error:self.cmd('pledge',{'centerId':'A','sku':'BLANKET','qty':2},'demo-donor')
+        self.assertEqual(error.exception.code,'CAMPAIGN_CLOSED')
+        self.cmd('claim',{'id':self.task['id'],'canCarry':True},'demo-volunteer-one')
 
     def test_stale_and_tampered_repair_rejected(self):
         self.disrupt()

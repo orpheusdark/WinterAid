@@ -29,6 +29,11 @@ def dispatch(service,actor,method,path,headers,body):
         guard(match,404,'NOT_FOUND','Unknown map route')
         return 200,{'ok':True,'data':service.map_route(actor,*match.groups())}
     if method=="GET" and route=="/overview": return 200,{"ok":True,"data":service.overview(actor)}
+    if method=='GET' and route.startswith('/audit/'):
+        match=re.fullmatch(r'/audit/(activity|inventory)(?:/([0-9]{1,16}))?',route)
+        guard(match,404,'NOT_FOUND','Unknown audit view')
+        cursor=int(match.group(2)) if match.group(2) is not None else None
+        return 200,{'ok':True,'data':service.audit(actor,match.group(1)=='inventory',cursor)}
     if method=="GET" and route=="/plans/preview": return 200,{"ok":True,"data":service.preview(actor)}
     if method=="GET" and route=="/plans/repair": return 200,{"ok":True,"data":service.repair_preview(actor)}
     if method=="POST" and route.startswith("/commands/"):
