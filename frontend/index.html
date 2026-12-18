@@ -3,25 +3,24 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
-  <meta name="theme-color" content="#174c43"/>
+  <meta name="theme-color" content="#faf8f3"/>
   <meta name="description" content="Coordinate winter essentials, deliveries and community relief with WinterAid."/>
   <link rel="icon" href="/brand-mark.svg" type="image/svg+xml"/>
   <link rel="manifest" href="/manifest.webmanifest"/>
   <meta name="apple-mobile-web-app-capable" content="yes"/>
-  <title>WinterAid | A warmer winter, together</title>
-  <script>(()=>{const root=document.documentElement;try{const saved=localStorage.getItem('winteraid-theme');if(saved==='light'||saved==='dark')root.dataset.theme=saved}catch{}const media=matchMedia('(prefers-color-scheme: dark)');const sync=()=>{const theme=root.dataset.theme;root.dataset.color=theme==='system'?(media.matches?'dark':'light'):theme};sync();media.addEventListener?.('change',sync);new MutationObserver(sync).observe(root,{attributes:true,attributeFilter:['data-theme']})})()</script>
+  <title>WinterAid | Bring warmth. Make it count.</title>
+  <script>(()=>{const root=document.documentElement;try{const saved=localStorage.getItem('winteraid-theme');if(saved==='light'||saved==='dark')root.dataset.theme=saved}catch{}const media=matchMedia('(prefers-color-scheme: dark)');const sync=()=>{const theme=root.dataset.theme;root.dataset.color=theme==='system'?(media.matches?'dark':'light'):theme;document.querySelector('meta[name=theme-color]').content=root.dataset.color==='dark'?'#101715':'#faf8f3'};sync();media.addEventListener?.('change',sync);new MutationObserver(sync).observe(root,{attributes:true,attributeFilter:['data-theme']})})()</script>
   <style>
     #app-launch{position:fixed;inset:0;z-index:1000;display:grid;place-content:center;justify-items:center;gap:12px;overflow:hidden;background:#e8f3e9;color:#123d34;font:750 36px system-ui;transition:opacity 220ms ease;isolation:isolate}
-    #app-launch::before{content:'';position:absolute;z-index:-1;width:58vmin;height:58vmin;min-width:220px;min-height:220px;top:50%;left:50%;border:1px solid #8dbca580;border-radius:50%;box-shadow:0 0 0 22px #8dbca526,0 0 0 48px #8dbca518;translate:-50% -50%;animation:launch-field 900ms ease-out both}
-    #app-launch img{width:74px;height:74px;animation:launch-mark 680ms cubic-bezier(.2,.75,.2,1) both}
-    .launch-wordmark{letter-spacing:-.045em;animation:launch-word 480ms 90ms ease-out both}
+    #app-launch::before{content:'';position:absolute;z-index:-1;width:58vmin;height:58vmin;min-width:220px;min-height:220px;top:50%;left:50%;border:1px solid #8dbca580;border-radius:50%;box-shadow:0 0 0 22px #8dbca526,0 0 0 48px #8dbca518;translate:-50% -50%;animation:launch-field 350ms ease-out both}
+    #app-launch img{width:74px;height:74px;animation:launch-mark 300ms cubic-bezier(.2,.75,.2,1) both}
+    .launch-wordmark{letter-spacing:-.045em;animation:launch-word 240ms 50ms ease-out both}
     #app-launch small,#app-launch noscript{font-size:13px;font-weight:550}
     #app-launch.launch-leaving{opacity:0}
     @keyframes launch-mark{from{opacity:0;transform:translateY(18px) rotate(-8deg) scale(.72)}to{opacity:1;transform:none}}
     @keyframes launch-field{from{opacity:0;scale:.62}to{opacity:1;scale:1}}
     @keyframes launch-word{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-    :root[data-theme=dark] #app-launch{background:#102e28;color:#ecf7ef}
-    @media(prefers-color-scheme:dark){:root[data-theme=system] #app-launch{background:#102e28;color:#ecf7ef}}
+    :root[data-color=dark] #app-launch{background:#101715;color:#f1f5f3}
     @media(prefers-reduced-motion:reduce){#app-launch,#app-launch::before,#app-launch img,.launch-wordmark{animation:none;transition:none}}
   </style>
 </head>

@@ -1,9 +1,10 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
-export function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:ReactNode}){
+export function Modal({title,onClose,children,layout='sheet'}:{title:string;onClose:()=>void;children:ReactNode;layout?:'sheet'|'drawer'}){
  const dialog=useRef<HTMLDialogElement>(null);
- useEffect(()=>{const element=dialog.current;const overflow=document.documentElement.style.overflow;document.documentElement.style.overflow='hidden';if(element&&typeof element.showModal==='function')element.showModal();else element?.setAttribute('open','');return()=>{if(element&&typeof element.close==='function')element.close();document.documentElement.style.overflow=overflow}},[]);
- return <dialog ref={dialog} className="detail-dialog" aria-label={title} onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===e.currentTarget)onClose()}}><div className="dialog-heading"><h2>{title}</h2><button type="button" autoFocus className="icon-button" aria-label="Close details" onClick={onClose}>×</button></div>{children}</dialog>
+ const titleId=useId();
+ useEffect(()=>{const element=dialog.current;const trigger=document.activeElement;const overflow=document.documentElement.style.overflow;document.documentElement.style.overflow='hidden';if(element&&typeof element.showModal==='function')element.showModal();else element?.setAttribute('open','');return()=>{if(element&&typeof element.close==='function')element.close();document.documentElement.style.overflow=overflow;if(trigger instanceof HTMLElement&&trigger.isConnected)trigger.focus()}},[]);
+ return <dialog ref={dialog} className={'detail-dialog detail-'+layout} aria-labelledby={titleId} onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===e.currentTarget)onClose()}}><div className="dialog-heading"><h2 id={titleId}>{title}</h2><button type="button" autoFocus className="icon-button" aria-label="Close details" onClick={onClose}>×</button></div>{children}</dialog>
 }
 export function Gallery({photos,title}:{photos:string[];title:string}){
  const [selected,setSelected]=useState(0);const index=Math.min(selected,Math.max(0,photos.length-1));

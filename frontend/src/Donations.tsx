@@ -17,9 +17,75 @@ export function Donations({data,busy,api,mapsEnabled=false,command,onChat,onAgai
  return <>{!!appreciation.length&&<section className="panel appreciation-card"><span className="eyebrow">YOUR IMPACT, CONFIRMED</span><h2>A little warmth went a long way.</h2><p>{appreciation[0].text}</p>{onImpact&&<button className="secondary" onClick={onImpact}>View my Profile points →</button>}</section>}<section className="panel donation-history"><div className="panel-head"><div><h2>Your donations</h2><p>Every post, handover and confirmed receipt in this campaign.</p></div>{onPost&&<button className="primary" onClick={onPost}>＋ Donate</button>}</div><div className="section-tabs" role="tablist" aria-label="Donation history">{[['active','In progress'],['past','Previous donations'],['all','All posts']].map(([key,name])=><button role="tab" key={key} aria-selected={filter===key} onClick={()=>setFilter(key)}>{name}</button>)}</div><label className="history-search"><span className="sr-only">Search your donations</span><input type="search" placeholder="Search donation title, category or ID" value={search} onChange={e=>setSearch(e.target.value)}/></label><DonationCards pledges={visible} categories={data.categories} centers={data.centers} command={command} busy={busy} api={mapsEnabled?api:undefined} ownerActions onChat={onChat} onAgain={onAgain} onEdit={onEdit}/></section></>
 }
 export function PostDonation({data,busy,api,command,seed,editing=false,onDone}:{data:{categories:Category[];centers:Place[];photosEnabled:boolean};busy:boolean;api:Api;command:Command;seed?:Partial<Pledge>;editing?:boolean;onDone:()=>void}){
- const [step,setStep]=useState(0);const [sku,setSku]=useState(seed?.sku||'');const [title,setTitle]=useState(seed?.title||'');const [description,setDescription]=useState(seed?.description||'');const [quantity,setQuantity]=useState(editing?String(seed?.pledged||''):'');const [condition,setCondition]=useState(seed?.condition||'CLEAN_USABLE');const [centerId,setCenterId]=useState(seed?.centerId||'');const [published,setPublished]=useState(seed?.listingVisible??true);const [files,setFiles]=useState<File[]>([]);const [existing,setExisting]=useState(editing?seed?.photoKeys||[]:[]);const [keys,setKeys]=useState<string[]|null>(null);const [uploading,setUploading]=useState(false);const [error,setError]=useState('');const form=useRef<HTMLFormElement>(null);
- const previews=useMemo(()=>files.map(file=>URL.createObjectURL(file)),[files]);useEffect(()=>()=>previews.forEach(url=>URL.revokeObjectURL(url)),[previews]);const category=data.categories.find(c=>c.id===sku);const fixedCenter=data.centers.length===1?data.centers[0]:undefined;const center=fixedCenter??data.centers.find(c=>c.id===centerId);
- async function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(step<2){setStep(step+1);return}if(busy||uploading||!center)return;setUploading(true);setError('');try{const uploaded=keys||await uploadPhotos(files,api);setKeys(uploaded);const body={sku,title,description,qty:Number(quantity),condition,centerId:center.id,listingVisible:published,photoKeys:[...existing,...uploaded],...(editing?{id:seed?.id||''}:{})};if(await command(editing?'edit_pledge':'pledge',body))setStep(3)}catch(e){setError((e as Error).message)}finally{setUploading(false)}}
- if(step===3)return <section className="panel posting-success" role="status"><span className="success-orbit" aria-hidden="true"><span>✓</span></span><h2>{editing?'Donation updated':'Donation posted'}</h2><p>Bring the goods to <strong>{center?.name}</strong>. The coordinator will count accepted items, then arrange delivery against verified needs.</p><p className="field-help">Points arrive after the shelter confirms receipt, with no action needed from you.</p><button className="primary" onClick={onDone}>View my donations →</button></section>;
- return <section className="panel donation-composer"><div className="panel-head"><div><h2>{editing?'Edit your donation':'Give something a useful next chapter.'}</h2><p>Post the actual goods you can hand over. No payment or delivery purchase is required.</p></div></div><ol className="posting-steps">{['The item','Photos & handover','Review & post'].map((name,i)=><li className={step===i?'current':step>i?'done':''} key={name}><span>{step>i?'✓':i+1}</span>{name}</li>)}</ol>{error&&<div className="alert" role="alert">{error}</div>}{!data.centers.length&&<div className="empty">A coordinator needs to add a checked collection point before donations can be posted.</div>}{fixedCenter&&<div className="campaign-dropoff donation-dropoff"><small>Donation drop-off</small><strong>{fixedCenter.name}</strong><p>{fixedCenter.address}</p></div>}<form ref={form} className="setup-form" onSubmit={submit}>{step===0&&<><label>Category<select value={sku} onChange={e=>setSku(e.target.value)} required><option value="">What kind of item?</option>{data.categories.filter(c=>c.active).map(c=><option value={c.id} key={c.id}>{c.group} / {c.name}</option>)}</select></label><label>Title<input required maxLength={100} value={title} onChange={e=>setTitle(e.target.value)} placeholder="A clear, useful item title"/></label><label>Description<textarea required minLength={10} maxLength={1500} rows={4} value={description} onChange={e=>setDescription(e.target.value)} placeholder="Condition, sizes, what is included and anything the coordinator should check"/></label><div className="setup-form-row"><label>Actual quantity ({category?.unit||'items'})<input type="number" required min={1} max={10000} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label><label>Condition<select value={condition} onChange={e=>setCondition(e.target.value)}><option value="CLEAN_USABLE">Clean and usable</option><option value="NEEDS_INSPECTION">Needs coordinator inspection</option></select></label></div></>}{step===1&&<>{existing.length>0&&<div className="existing-photos"><p>{existing.length} existing photos will be kept.</p><button className="text-button" type="button" onClick={()=>setExisting([])}>Remove existing photos</button></div>}{data.photosEnabled&&existing.length<6&&<PhotoPicker files={files} max={6-existing.length} onChange={value=>{setFiles(value);setKeys(null)}} disabled={uploading||busy||existing.length>=6}/>}<p className="field-help">Up to six item photos, 5 MB each. Avoid faces, IDs and private information.</p>{!fixedCenter&&<><label>Collection point<select value={centerId} onChange={e=>setCenterId(e.target.value)} required><option value="">Choose where you can hand over the goods</option>{data.centers.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select></label>{center&&<p className="next-action">{center.address}</p>}</>}<label className="checkbox-label"><input type="checkbox" checked={published} onChange={e=>setPublished(e.target.checked)}/>Show my item photos and description in this campaign’s Discover feed.</label><p className="field-help">Your phone number and email stay private. The delivery team can discuss handovers in a private chat.</p></>}{step===2&&<div className="post-review"><Gallery photos={[...(existing.length?seed?.photos||[]:[]),...previews]} title={title}/><h3>{title}</h3><span className="category-chip">{category?.name} · {quantity} {category?.unit||'items'}</span><p className="donation-description">{description}</p><p>{friendly(condition)}</p>{!fixedCenter&&<p><strong>{center?.name}</strong><br/>{center?.address}</p>}<p>{published?'Visible to active campaign members on Discover':'Private to you, coordinators and your assigned delivery team'}</p><p className="next-action">Review the count and collection point. Posting does not add stock or points. Physical inspection and a confirmed shelter receipt are required.</p></div>}<div className="composer-actions">{step>0&&<button className="secondary" type="button" disabled={busy||uploading} onClick={()=>setStep(step-1)}>Back</button>}<button className="primary" disabled={busy||uploading||!data.centers.length}>{uploading?'Uploading and saving…':step===2?(editing?'Save changes':'Post donation'):'Continue →'}</button></div></form></section>
+  const [step,setStep]=useState(0);
+  const [sku,setSku]=useState(seed?.sku||'');
+  const [title,setTitle]=useState(seed?.title||'');
+  const [description,setDescription]=useState(seed?.description||'');
+  const [quantity,setQuantity]=useState(editing?String(seed?.pledged||''):'');
+  const [condition,setCondition]=useState(seed?.condition||'CLEAN_USABLE');
+  const [centerId,setCenterId]=useState(seed?.centerId||'');
+  const [published,setPublished]=useState(seed?.listingVisible??true);
+  const [files,setFiles]=useState<File[]>([]);
+  const [existing,setExisting]=useState(editing?seed?.photoKeys||[]:[]);
+  const [keys,setKeys]=useState<string[]|null>(null);
+  const [uploading,setUploading]=useState(false);
+  const [error,setError]=useState('');
+  const heading=useRef<HTMLHeadingElement>(null);
+  const moved=useRef(false);
+  const previews=useMemo(()=>step===2?files.map(file=>URL.createObjectURL(file)):[],[files,step]);
+  useEffect(()=>()=>previews.forEach(url=>URL.revokeObjectURL(url)),[previews]);
+  useEffect(()=>{if(moved.current)heading.current?.focus()},[step]);
+  const category=data.categories.find(item=>item.id===sku);
+  const fixedCenter=data.centers.length===1?data.centers[0]:undefined;
+  const center=fixedCenter??data.centers.find(place=>place.id===centerId);
+  const stepTitles=['What are you giving?','Photos and drop-off','Check your donation'];
+
+  function go(next:number){moved.current=true;setStep(next);setError('')}
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(step<2){go(step+1);return}
+    if(busy||uploading||!center)return;
+    setUploading(true);setError('');
+    try{
+      const uploaded=keys??await uploadPhotos(files,api);
+      setKeys(uploaded);
+      const body={sku,title,description,qty:Number(quantity),condition,centerId:center.id,listingVisible:published,photoKeys:[...existing,...uploaded],...(editing?{id:seed?.id||''}:{})};
+      if(await command(editing?'edit_pledge':'pledge',body))go(3);
+    }catch(reason){setError((reason as Error).message)}finally{setUploading(false)}
+  }
+  if(step===3)return <section className="panel posting-success" role="status">
+    <span className="success-orbit" aria-hidden="true"><span>✓</span></span><h2 ref={heading} tabIndex={-1}>{editing?'Donation updated':'Donation posted'}</h2>
+    <p>Bring the goods to <strong>{center?.name}</strong>. The coordinator will check what can be accepted and arrange deliveries against shelter needs.</p>
+    {center?.address&&<p>{center.address}</p>}
+    <p className="field-help">Points arrive after the shelter confirms receipt.</p><button className="primary" type="button" onClick={onDone}>View my donations →</button>
+  </section>;
+  return <section className="panel donation-composer">
+    <div className="panel-head"><div><h2>{editing?'Edit your donation':'Post a donation'}</h2><p>Tell the campaign what you can bring to the collection center.</p></div></div>
+    <ol className="posting-steps" aria-label="Donation steps">{['The item','Photos & handover','Review & post'].map((name,index)=><li className={step===index?'current':step>index?'done':''} aria-current={step===index?'step':undefined} key={name}><span aria-hidden="true">{step>index?'✓':index+1}</span>{name}</li>)}</ol>
+    {!data.centers.length&&<p className="empty">The coordinator needs to set a checked collection point before you can post.</p>}
+    {fixedCenter&&<div className="campaign-dropoff donation-dropoff"><small>Donation drop-off</small><strong>{fixedCenter.name}</strong><p>{fixedCenter.address}</p></div>}
+    <form className="setup-form" aria-busy={uploading||busy} onSubmit={submit}>
+      <h3 ref={heading} tabIndex={-1}>{stepTitles[step]}</h3>
+      {step===0&&<>
+        <label>Category<select value={sku} onChange={event=>setSku(event.target.value)} required><option value="">Choose an item category</option>{data.categories.filter(option=>option.active).map(option=><option value={option.id} key={option.id}>{option.group} / {option.name}</option>)}</select></label>
+        <label>Title<input required maxLength={100} value={title} onChange={event=>setTitle(event.target.value)} placeholder="For example, clean wool blankets"/></label>
+        <label>Description<textarea required minLength={10} maxLength={1500} rows={4} value={description} onChange={event=>setDescription(event.target.value)} placeholder="Mention sizes, condition and what is included."/></label>
+        <div className="setup-form-row"><label>Actual quantity ({category?.unit||'items'})<input type="number" inputMode="numeric" required min={1} max={10000} value={quantity} onChange={event=>setQuantity(event.target.value)}/></label><label>Condition<select value={condition} onChange={event=>setCondition(event.target.value)}><option value="CLEAN_USABLE">Clean and usable</option><option value="NEEDS_INSPECTION">Needs coordinator inspection</option></select></label></div>
+      </>}
+      {step===1&&<>
+        {existing.length>0&&<div className="existing-photos"><p>{existing.length} existing photos will be kept.</p><button className="text-button" type="button" onClick={()=>setExisting([])}>Remove existing photos</button></div>}
+        {data.photosEnabled&&existing.length<6&&<><PhotoPicker files={files} label="Add item photos" max={6-existing.length} onChange={value=>{setFiles(value);setKeys(null)}} disabled={uploading||busy}/><p className="field-help">Keep faces, IDs and personal information out of item photos.</p></>}
+        {!fixedCenter&&<><label>Collection point<select value={centerId} onChange={event=>setCenterId(event.target.value)} required><option value="">Choose your collection point</option>{data.centers.map(place=><option value={place.id} key={place.id}>{place.name}</option>)}</select></label>{center?.address&&<p className="next-action">{center.address}</p>}</>}
+        <label className="checkbox-label"><input type="checkbox" checked={published} onChange={event=>setPublished(event.target.checked)}/>Show the item photos and description in the campaign’s Explore feed.</label>
+      </>}
+      {step===2&&<div className="post-review">
+        {(existing.length>0||previews.length>0)&&<Gallery photos={[...(existing.length?seed?.photos||[]:[]),...previews]} title={title}/>}
+        <h4>{title}</h4><p>{description}</p><dl className="donation-review-facts"><div><dt>Quantity</dt><dd>{quantity} {category?.unit||'items'}</dd></div><div><dt>Condition</dt><dd>{friendly(condition)}</dd></div><div><dt>Listing</dt><dd>{published?'Visible in Explore':'Private handover team'}</dd></div></dl>
+        {!fixedCenter&&<p><strong>{center?.name}</strong><br/>{center?.address}</p>}
+        <p className="next-action">The coordinator checks goods at drop-off. A shelter confirms receipt after delivery.</p>
+      </div>}
+      {error&&<div className="alert" role="alert">{error}</div>}
+      <div className="composer-actions">{step>0&&<button className="secondary" type="button" disabled={busy||uploading} onClick={()=>go(step-1)}>Back</button>}<button className="primary" disabled={busy||uploading||!data.centers.length}>{uploading?'Saving donation…':step===2?(editing?'Save changes':'Post donation'):'Continue →'}</button></div>
+    </form>
+  </section>;
 }

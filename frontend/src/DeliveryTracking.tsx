@@ -1,5 +1,6 @@
 import {Modal} from './ItemUI';
 import type {Task} from './types';
+import {useId,useState} from 'react';
 
 const stages = [
   {status:'OPEN', label:'Delivery planned', hint:'The coordinator set aside goods for your shelter.', action:'allocated'},
@@ -12,16 +13,19 @@ const stages = [
 export type IncomingDeliveryAlert = Pick<Task,'sku'|'quantity'|'centerId'|'status'> & {taskId:string};
 
 export function DeliveryProgress({task}:{task:Task}){
+  const [expanded,setExpanded]=useState<string>();
+  const groupId=useId();
   const current=stages.findIndex(stage=>stage.status===task.status);
-  if(current<0)return null;
+  if(current<0)return <p className="next-action">This delivery was cancelled before collection.</p>;
   return <section className="delivery-progress" aria-label="Delivery progress">
     <div key={task.status} className="tracking-current motion-reveal" aria-live="polite">
       <small>DELIVERY STATUS</small><h3>{stages[current].label}</h3><p>{stages[current].hint}</p>
     </div>
     <ol className="delivery-stepper">{stages.map((stage,index)=>{
       const timestamp=[...(task.history??[])].reverse().find(event=>event.action===stage.action)?.timestamp;
+      const id=groupId+'-'+index;
       return <li key={stage.status} className={index<current?'step-done':index===current?'step-current':'step-waiting'} aria-current={index===current?'step':undefined}>
-        <span className="delivery-step-dot" aria-hidden="true">{index<current?'✓':' '}</span><div><strong>{stage.label}</strong>{index<=current&&timestamp&&<time dateTime={new Date(timestamp).toISOString()}>{new Date(timestamp).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}</div>
+        <span className="delivery-step-dot" aria-hidden="true">{index<current?'✓':' '}</span><div><button type="button" className="step-toggle" aria-expanded={expanded===stage.status} aria-controls={id} onClick={()=>setExpanded(expanded===stage.status?undefined:stage.status)}>{stage.label}<span aria-hidden="true">{expanded===stage.status?'−':'+'}</span></button>{index<=current&&timestamp&&<time dateTime={new Date(timestamp).toISOString()}>{new Date(timestamp).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}<p className="step-description" id={id} hidden={expanded!==stage.status}>{index>current?'Awaiting this milestone. ':' '}{stage.hint}</p></div>
       </li>;
     })}</ol>
   </section>;

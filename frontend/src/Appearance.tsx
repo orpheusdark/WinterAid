@@ -40,8 +40,8 @@ export function useLaunchScreen(ready:boolean){
           exit=window.setTimeout(()=>{
             launch.remove();
             root?.removeAttribute('inert');
-          },reduced?0:220);
-        },reduced?350:780);
+          },reduced?0:180);
+        },reduced?180:380);
       });
     });
     return()=>{
