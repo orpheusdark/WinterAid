@@ -11,7 +11,7 @@ from boto3.dynamodb.types import TypeDeserializer
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--profile',default='winteraid');p.add_argument('--region',default='ap-southeast-2');p.add_argument('--stack',default='winteraid-dev');p.add_argument('--origin',default='https://demo.d1ofopcilxg799.amplifyapp.com');args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--profile',default='winteraid');p.add_argument('--region',default='ap-southeast-2');p.add_argument('--stack',default='winteraid-dev');p.add_argument('--origin',default='https://winteraid.d1ofopcilxg799.amplifyapp.com');args=p.parse_args()
     session=boto3.Session(profile_name=args.profile,region_name=args.region);cf=session.client('cloudformation');d=session.client('dynamodb');c=session.client('cognito-idp');functions=session.client('lambda')
     outputs={v['OutputKey']:v['OutputValue'] for v in cf.describe_stacks(StackName=args.stack)['Stacks'][0]['Outputs']}
     resources=[r for page in cf.get_paginator('list_stack_resources').paginate(StackName=args.stack) for r in page['StackResourceSummaries']]

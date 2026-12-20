@@ -6,10 +6,12 @@ __pycache__/
 .aws-sam/
 samconfig.toml
 .env
-.env.local
+.env.*
+!.env.example
 *.pem
 *.key
 .DS_Store
+Thumbs.db
 /IMPLEMENTATION.md
 artifacts/
 docs/

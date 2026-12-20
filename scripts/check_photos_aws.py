@@ -4,6 +4,7 @@ from pathlib import Path
 import boto3
 
 ROOT=Path(__file__).resolve().parents[1]
+ORIGIN='https://winteraid.d1ofopcilxg799.amplifyapp.com'
 def main():
     session=boto3.Session(profile_name='winteraid',region_name='ap-southeast-2')
     outputs={o['OutputKey']:o['OutputValue'] for o in session.client('cloudformation').describe_stacks(StackName='winteraid-dev')['Stacks'][0]['Outputs']}
@@ -12,7 +13,7 @@ def main():
     auth=session.client('cognito-idp').initiate_auth(ClientId=outputs['ClientId'],AuthFlow='USER_PASSWORD_AUTH',AuthParameters={'USERNAME':email,'PASSWORD':passwords[email]})
     token=auth['AuthenticationResult']['AccessToken'];base=outputs['ApiBaseUrl']+'/v1/campaigns/'+outputs['Campaign']
     def api(path,body=None):
-        request=urllib.request.Request(base+path,data=json.dumps(body).encode() if body else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json','Origin':'https://demo.d1ofopcilxg799.amplifyapp.com'})
+        request=urllib.request.Request(base+path,data=json.dumps(body).encode() if body else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json','Origin':ORIGIN})
         with urllib.request.urlopen(request,timeout=30) as response:return json.load(response)['data']
     before=api('/overview');assert before['photosEnabled'] and len(before['categories'])>=4
     signed=api('/uploads',{'purpose':'donations','contentType':'image/png'})
@@ -23,10 +24,10 @@ def main():
     parts.append(('--'+boundary+'--\r\n').encode())
     s3=session.client('s3');bucket=outputs['PhotoBucket'];key=signed['key']
     try:
-        request=urllib.request.Request(signed['url'],data=b''.join(parts),headers={'Content-Type':'multipart/form-data; boundary='+boundary,'Origin':'https://demo.d1ofopcilxg799.amplifyapp.com'})
+        request=urllib.request.Request(signed['url'],data=b''.join(parts),headers={'Content-Type':'multipart/form-data; boundary='+boundary,'Origin':ORIGIN})
         with urllib.request.urlopen(request,timeout=30) as response:
             assert response.status==204
-            assert response.headers.get('Access-Control-Allow-Origin')=='https://demo.d1ofopcilxg799.amplifyapp.com'
+            assert response.headers.get('Access-Control-Allow-Origin')==ORIGIN
         import sys
         sys.path.insert(0,str(ROOT/'backend'))
         from photos import S3Photos
